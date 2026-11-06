@@ -14,6 +14,7 @@
 #include "TestUtil.h"
 #include "UptimeClock.h"
 #include "configuration.h"
+#include "mesh/LateWindow.h"
 #include "mesh/MeshPacketQueue.h"
 #include "mesh/MeshTypes.h"
 #include <cstdlib>
@@ -225,6 +226,46 @@ static void test_overdue_late_packet_evicted_before_lower_priority_normal_packet
     drain(q);
 }
 
+// The expiry predicate is measured from the fixed tx_after, not from the latest radio event.
+static void test_late_window_expiry_predicate(void)
+{
+    const uint32_t now = 1000000;
+    meshtastic_MeshPacket *p = makePacket(0x6001, 0);
+    TEST_ASSERT_FALSE(lateWindowExpired(p, now)); // not late
+
+    p->tx_after = now + 1000;
+    TEST_ASSERT_FALSE(lateWindowExpired(p, now)); // still in the future
+
+    p->tx_after = now - 1;
+    TEST_ASSERT_FALSE(lateWindowExpired(p, now)); // overdue, but inside the grace
+
+    p->tx_after = now - MAX_LATE_GRACE_MS;
+    TEST_ASSERT_FALSE(lateWindowExpired(p, now)); // boundary is inclusive on the live side
+
+    p->tx_after = now - MAX_LATE_GRACE_MS - 1;
+    TEST_ASSERT_TRUE(lateWindowExpired(p, now)); // past the grace
+
+    // An old rx_time with no tx_after is the store-and-forward replay shape: not expired.
+    p->tx_after = 0;
+    p->rx_time = 1;
+    p->has_rx_time = true;
+    TEST_ASSERT_FALSE(lateWindowExpired(p, now));
+
+    packetPool.release(p);
+}
+
+static void test_late_window_expiry_survives_the_millis_wrap(void)
+{
+    const uint32_t now = 0x00000100;
+    meshtastic_MeshPacket *p = makePacket(0x6002, now - (MAX_LATE_GRACE_MS - 1));
+    TEST_ASSERT_FALSE(lateWindowExpired(p, now)); // inside the grace across the wrap
+
+    p->tx_after = now - (MAX_LATE_GRACE_MS + 1);
+    TEST_ASSERT_TRUE(lateWindowExpired(p, now)); // past the grace across the wrap
+
+    packetPool.release(p);
+}
+
 void setup()
 {
     delay(10);
@@ -238,6 +279,8 @@ void setup()
     RUN_TEST(test_evicts_most_overdue_late_packet_even_when_back_packet_is_future);
     RUN_TEST(test_high_priority_packet_evicts_future_default_late_packet);
     RUN_TEST(test_overdue_late_packet_evicted_before_lower_priority_normal_packet);
+    RUN_TEST(test_late_window_expiry_predicate);
+    RUN_TEST(test_late_window_expiry_survives_the_millis_wrap);
     exit(UNITY_END());
 }
 
