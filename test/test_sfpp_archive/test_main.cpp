@@ -929,6 +929,36 @@ void test_oldVersionStoreIsSetAsideAndNewRowsAreUnsigned()
     TEST_ASSERT_EQUAL_UINT32(1, reply.variant.history.history_messages);
 }
 
+// G19: with only mesh time, rows are boot-relative and the shim still serves them.
+void test_servesWithMeshTimeOnly()
+{
+    struct timeval tv = {};
+    tv.tv_sec = 1795564800;
+    TEST_ASSERT_EQUAL(RTCSetResultSuccess, perhapsSetRTC(RTCQualityFromNet, &tv, true));
+
+    TEST_ASSERT_TRUE(ingestOneText("mesh time text"));
+    sqlite3 *db = nullptr;
+    TEST_ASSERT_EQUAL_INT(SQLITE_OK, sqlite3_open(dbFile().c_str(), &db));
+    sqlite3_stmt *stmt = nullptr;
+    TEST_ASSERT_EQUAL_INT(SQLITE_OK,
+                          sqlite3_prepare_v2(db, "select boot_relative from channel_messages limit 1;", -1, &stmt, nullptr));
+    TEST_ASSERT_EQUAL_INT(SQLITE_ROW, sqlite3_step(stmt));
+    TEST_ASSERT_EQUAL_INT(1, sqlite3_column_int(stmt, 0));
+    sqlite3_finalize(stmt);
+    sqlite3_close(db);
+
+    meshtastic_MeshPacket request = makeHistoryRequest(0, LOCAL_NODE, 0x1F1F1F1F, 0);
+    TEST_ASSERT_EQUAL(ProcessMessage::STOP, testSfpp->dispatch(request));
+    std::vector<meshtastic_MeshPacket> phone = drainPhoneQueue();
+    TEST_ASSERT_EQUAL_UINT(1, phone.size());
+    meshtastic_StoreAndForward reply;
+    TEST_ASSERT_TRUE(decodeStoreForward(phone[0], reply));
+    TEST_ASSERT_EQUAL_UINT32(1, reply.variant.history.history_messages);
+
+    tv.tv_sec += 60;
+    perhapsSetRTC(RTCQualityNTP, &tv, true); // restore a proper clock for later cases
+}
+
 // --- Coexistence with the legacy module ---
 
 // A portnum-65 packet that is not a CLIENT_HISTORY belongs to the legacy client module (heartbeats,
@@ -1251,6 +1281,7 @@ void setup()
     RUN_TEST(test_canonIsTrimmedByRetention);
     RUN_TEST(test_shimServesAdoptedBroadcastText);
     RUN_TEST(test_oldVersionStoreIsSetAsideAndNewRowsAreUnsigned);
+    RUN_TEST(test_servesWithMeshTimeOnly);
     RUN_TEST(test_legacyHistoryDecryptsEmptyPayloadRow);
     RUN_TEST(test_legacyHistorySkipsNonTextCiphertext);
     RUN_TEST(test_legacyHistoryDecryptsAeadPrimary);

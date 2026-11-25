@@ -115,6 +115,17 @@ void formatRootHex(const uint8_t *root, size_t len, char out[9])
     out[2 * n] = '\0';
 }
 
+// G19: a proper clock is NTP or better (NTP, GPS, phone). Otherwise stamps are boot-relative.
+static bool sfppProperClock()
+{
+    return getRTCQuality() >= RTCQualityNTP;
+}
+
+static uint32_t sfppStampNow()
+{
+    return sfppProperClock() ? getValidTime(RTCQualityNTP, true) : Time::getUptimeSecs();
+}
+
 void copyScopeRoot(const uint8_t *root, size_t rootLen, sfppsr::Scope &scope, uint32_t bucket, bool fullRoot)
 {
     scope = sfppsr::Scope();
@@ -294,6 +305,7 @@ StoreForwardPlusPlusModule::StoreForwardPlusPlusModule()
         counter INT DEFAULT 0,         \
         short_id INT,                  \
         checksum INT,                  \
+        boot_relative INT DEFAULT 0,   \
         PRIMARY KEY (message_hash)     \
         );",
                        NULL, NULL, &err);
@@ -315,6 +327,7 @@ StoreForwardPlusPlusModule::StoreForwardPlusPlusModule()
         encrypted_bytes BLOB NOT NULL, \
         message_hash BLOB NOT NULL,    \
         payload TEXT,                  \
+        boot_relative INT DEFAULT 0,   \
         PRIMARY KEY (message_hash)     \
         );",
                        NULL, NULL, &err);
@@ -338,6 +351,7 @@ StoreForwardPlusPlusModule::StoreForwardPlusPlusModule()
         encrypted_bytes BLOB NOT NULL, \
         message_hash BLOB NOT NULL,    \
         payload TEXT,                  \
+        boot_relative INT DEFAULT 0,   \
         PRIMARY KEY (message_hash)     \
         );",
                        NULL, NULL, &err);
@@ -423,8 +437,8 @@ StoreForwardPlusPlusModule::StoreForwardPlusPlusModule()
 
     // prepared statements *should* make this faster.
     sqlite3_prepare_v2(ppDb, "INSERT INTO channel_messages (destination, sender, packet_id, root_hash, \
-        encrypted_bytes, message_hash, rx_time, commit_hash, payload, counter, short_id, checksum) \
-        VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);",
+        encrypted_bytes, message_hash, rx_time, commit_hash, payload, counter, short_id, checksum, boot_relative) \
+        VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);",
                        -1, &chain_insert_stmt, NULL);
 
     // Both identifiers are stored beside the object, so summarising a bucket never rehashes and a
@@ -453,13 +467,13 @@ StoreForwardPlusPlusModule::StoreForwardPlusPlusModule()
     sqlite3_prepare_v2(ppDb, "delete from channel_messages where message_hash=?;", -1, &deleteCanonStmt, NULL);
 
     // Legacy CLIENT_HISTORY reads the stored plaintext, or the ciphertext a follower holds instead.
-    sqlite3_prepare_v2(ppDb, "select sender, packet_id, destination, rx_time, payload, encrypted_bytes from channel_messages \
-        where substr(root_hash,1,?)=? and rx_time>=? and rx_time>? and sender!=? \
+    sqlite3_prepare_v2(ppDb, "select sender, packet_id, destination, rx_time, payload, encrypted_bytes, boot_relative \
+        from channel_messages where substr(root_hash,1,?)=? and rx_time>=? and rx_time>? and sender!=? \
         and (destination=? or destination=?) order by rx_time asc limit ?;",
                        -1, &legacyHistoryStmt, NULL);
 
     sqlite3_prepare_v2(ppDb, "INSERT INTO local_messages (destination, sender, packet_id, root_hash, \
-        encrypted_bytes, message_hash, rx_time, payload) VALUES(?, ?, ?, ?, ?, ?, ?, ?);",
+        encrypted_bytes, message_hash, rx_time, payload, boot_relative) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?);",
                        -1, &scratch_insert_stmt, NULL);
 
     sqlite3_prepare_v2(ppDb, "select destination, sender, packet_id, encrypted_bytes, message_hash, rx_time, root_hash \
@@ -549,7 +563,7 @@ StoreForwardPlusPlusModule::StoreForwardPlusPlusModule()
     sqlite3_prepare_v2(ppDb, "DELETE FROM channel_messages WHERE substr(root_hash,1,?)=?;", -1, &clearChainStmt, NULL);
 
     sqlite3_prepare_v2(ppDb, "INSERT INTO canon_scratch (destination, sender, packet_id, root_hash, \
-        encrypted_bytes, message_hash, rx_time, commit_hash, payload, counter) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?);",
+        encrypted_bytes, message_hash, rx_time, commit_hash, payload, counter, boot_relative) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);",
                        -1, &canon_scratch_insert_stmt, NULL);
 
     sqlite3_prepare_v2(ppDb, "SELECT count(*) FROM canon_scratch WHERE substr(message_hash,1,?)=?;", -1,
@@ -735,155 +749,140 @@ int32_t StoreForwardPlusPlusModule::runOnce()
         if (portduino_config.sfpp_repair == SFPP_REPAIR_CHAIN)
             setIntervalFromNow(portduino_config.sfpp_announce_interval * 60 * 1000 - 30 * 1000);
     }
-    if (getRTCQuality() < RTCQualityNTP) {
-        RTCQuality ourQuality = RTCQualityDevice;
+}
 
-        std::string timeCommandResult = exec("timedatectl status | grep synchronized | grep yes -c");
-        if (timeCommandResult[0] == '1') {
-            ourQuality = RTCQualityNTP;
+uint8_t root_hash_bytes[SFPP_HASH_SIZE] = {0};
+ChannelHash hash = channels.getHash(0);
 
-            struct timeval tv;
-            tv.tv_sec = time(NULL);
-            tv.tv_usec = 0;
-            perhapsSetRTC(ourQuality, &tv);
-        } else {
-            LOG_WARN("StoreForward++ deferred due to time quality %u result:%s", getRTCQuality(), timeCommandResult.c_str());
-            return portduino_config.sfpp_announce_interval * 60 * 1000;
-        }
-    }
-
-    uint8_t root_hash_bytes[SFPP_HASH_SIZE] = {0};
-    ChannelHash hash = channels.getHash(0);
-
-    if (getOrDeriveRootFromChannel(hash, root_hash_bytes) == 0) {
-        LOG_WARN("No root hash found, not sending");
-        return portduino_config.sfpp_announce_interval * 60 * 1000;
-    }
-
-    uint32_t chain_count = getChainCount(root_hash_bytes, SFPP_HASH_SIZE);
-    uint32_t scratch_count = getScratchCount(root_hash_bytes, SFPP_HASH_SIZE);
-    uint32_t canon_scratch_count = getCanonScratchCount(root_hash_bytes, SFPP_HASH_SIZE);
-
-    // add links in scratch and links in canon_scratch
-
-    LOG_DEBUG("chain_count=%u, scratch_count=%u, canon_scratch_count=%u, texts_rebroadcast=%u, links_speculated=%u, "
-              "canon_announces=%u,",
-              chain_count, scratch_count, canon_scratch_count, texts_rebroadcast, links_speculated, canon_announces);
-
-    LOG_DEBUG("links_requested=%u, links_provided=%u, links_added=%u, links_from_canon_scratch=%u, links_from_scratch=%u, "
-              "split_links_sent=%u",
-              links_requested, links_provided, links_added, links_from_canon_scratch, links_from_scratch, split_links_sent);
-    LOG_DEBUG(
-        "split_links_received=%u, links_pruned = %u, scratch_timed_out = %u, sent_from_scratch = %u, received_from_scratch = %u",
-        split_links_received, links_pruned, scratch_timed_out, sent_from_scratch, received_from_scratch);
-
-    while (chain_count > portduino_config.sfpp_max_chain) {
-        LOG_DEBUG("Chain length %u exceeds max %u, evicting oldest", chain_count, portduino_config.sfpp_max_chain);
-        trimOldestLink(root_hash_bytes, SFPP_HASH_SIZE);
-        chain_count--;
-    }
-
-    // D7: canon rows outside the service window are gone even when the row cap is not reached.
-    const uint32_t nowS = getValidTime(RTCQuality::RTCQualityNTP, true);
-    if (nowS > kRetentionS) {
-        sqlite3_reset(trimOldByTimeStmt);
-        sqlite3_bind_int(trimOldByTimeStmt, 1, SFPP_HASH_SIZE);
-        sqlite3_bind_blob(trimOldByTimeStmt, 2, root_hash_bytes, SFPP_HASH_SIZE, SQLITE_STATIC);
-        sqlite3_bind_int64(trimOldByTimeStmt, 3, (sqlite3_int64)(nowS - kRetentionS));
-        sqlite3_step(trimOldByTimeStmt);
-        sqlite3_reset(trimOldByTimeStmt);
-    }
-    // evict old messages from scratch
-    pruneScratchQueue();
-
-    if (memfll(root_hash_bytes, '\0', SFPP_HASH_SIZE)) {
-        LOG_WARN("No root hash found, not sending");
-        return portduino_config.sfpp_announce_interval * 60 * 1000;
-    }
-
-    // Enumeration mode: the chain announce, scratch push and re-injection are off. The authority
-    // advertises one bucket per tick; the next advert is the retry for any unfinished exchange.
-    if (portduino_config.sfpp_repair != SFPP_REPAIR_CHAIN) {
-        expireEnumExchange();
-        expireEnumLate();
-        if (portduino_config.sfpp_enum_listen_only)
-            return (int32_t)portduino_config.sfpp_enum_interval * 60 * 1000;
-        pumpEnumRetries();
-        // F3.5: the writer-missed sweep has its own timer, independent of the advert cadence.
-        if (enumLastScratchSweepMs == 0 || Throttle::hasElapsed(enumLastScratchSweepMs, scratchSweepMs())) {
-            enumLastScratchSweepMs = Time::getMillis();
-            pushScratchRows();
-        }
-        if (drainOneEnumFrame())
-            return enumDrainIntervalMs(); // serving a request takes priority over the advert cadence
-        // Every archive advertises, but not in the middle of an exchange or with a pull queued.
-        if (!enumExchangeActive && enumPending.empty() && !enumLateActive)
-            advertiseOneBucket(root_hash_bytes, SFPP_HASH_SIZE);
-        startPendingPull();
-        if (enumExchangeActive)
-            return 5 * 1000; // pump the probe idle and overall timeout while an exchange is in flight
-        if (!enumPending.empty())
-            return enumDrainIntervalMs(); // a paced pending pull is waiting
-        if (enumLateActive)
-            return 5 * 1000; // tighten the late-frame window expiry
-        // Every archive advertises; the scratch sweep keeps its own, shorter cadence.
-        const uint32_t advertMs = (uint32_t)portduino_config.sfpp_enum_interval * 60 * 1000;
-        return (int32_t)(scratchSweepMs() < advertMs ? scratchSweepMs() : advertMs);
-    }
-
-    if (doing_split_send) {
-        LOG_DEBUG("Sending split second half");
-        broadcastLink(split_link_out, true, true);
-        split_link_out = link_object();
-        split_link_out.validObject = false;
-        return portduino_config.sfpp_announce_interval * 60 * 1000;
-    }
-
-    if (!portduino_config.sfpp_stratum0 && did_announce_last && sendFromScratch(root_hash_bytes)) {
-        LOG_DEBUG("Send from scratch queue");
-        did_announce_last = false;
-        return portduino_config.sfpp_announce_interval * 60 * 1000;
-    }
-
-    // get tip of chain for this channel
-    link_object chain_end = getLinkFromPositionFromTip(0, root_hash_bytes, SFPP_HASH_SIZE);
-
-    if (chain_end.rx_time == 0) {
-        if (portduino_config.sfpp_stratum0) {
-            LOG_DEBUG("Stratum0 with no messages on chain, sending empty announce");
-        } else {
-            LOG_DEBUG("Non-stratum0 with no chain, not sending");
-            return portduino_config.sfpp_announce_interval * 60 * 1000;
-        }
-
-        // first attempt at a chain-only announce with no messages
-        meshtastic_StoreForwardPlusPlus storeforward = meshtastic_StoreForwardPlusPlus_init_zero;
-        storeforward.sfpp_message_type = meshtastic_StoreForwardPlusPlus_SFPP_message_type_CANON_ANNOUNCE;
-        storeforward.root_hash.size = SFPP_HASH_SIZE;
-        memcpy(storeforward.root_hash.bytes, root_hash_bytes, SFPP_HASH_SIZE);
-
-        storeforward.encapsulated_rxtime = 0;
-        // storeforward.
-        meshtastic_MeshPacket *p = allocDataProtobuf(storeforward);
-        p->to = NODENUM_BROADCAST;
-        p->decoded.want_response = false;
-        p->priority = meshtastic_MeshPacket_Priority_BACKGROUND;
-        p->channel = 0;
-        p->hop_limit = portduino_config.sfpp_hops;
-        p->hop_start = portduino_config.sfpp_hops;
-        LOG_INFO("Send packet to mesh payload size %u", p->decoded.payload.size);
-        sendSfppPacket(p, RX_SRC_LOCAL, true);
-
-        did_announce_last = true;
-        return portduino_config.sfpp_announce_interval * 60 * 1000;
-    }
-
-    // broadcast the tip of the chain
-    // todo just send the link object
-    canonAnnounce(chain_end);
-    did_announce_last = true;
-    // eventually timeout things on the scratch queue
+if (getOrDeriveRootFromChannel(hash, root_hash_bytes) == 0) {
+    LOG_WARN("No root hash found, not sending");
     return portduino_config.sfpp_announce_interval * 60 * 1000;
+}
+
+uint32_t chain_count = getChainCount(root_hash_bytes, SFPP_HASH_SIZE);
+uint32_t scratch_count = getScratchCount(root_hash_bytes, SFPP_HASH_SIZE);
+uint32_t canon_scratch_count = getCanonScratchCount(root_hash_bytes, SFPP_HASH_SIZE);
+
+// add links in scratch and links in canon_scratch
+
+LOG_DEBUG("chain_count=%u, scratch_count=%u, canon_scratch_count=%u, texts_rebroadcast=%u, links_speculated=%u, "
+          "canon_announces=%u,",
+          chain_count, scratch_count, canon_scratch_count, texts_rebroadcast, links_speculated, canon_announces);
+
+LOG_DEBUG("links_requested=%u, links_provided=%u, links_added=%u, links_from_canon_scratch=%u, links_from_scratch=%u, "
+          "split_links_sent=%u",
+          links_requested, links_provided, links_added, links_from_canon_scratch, links_from_scratch, split_links_sent);
+LOG_DEBUG(
+    "split_links_received=%u, links_pruned = %u, scratch_timed_out = %u, sent_from_scratch = %u, received_from_scratch = %u",
+    split_links_received, links_pruned, scratch_timed_out, sent_from_scratch, received_from_scratch);
+
+while (chain_count > portduino_config.sfpp_max_chain) {
+    LOG_DEBUG("Chain length %u exceeds max %u, evicting oldest", chain_count, portduino_config.sfpp_max_chain);
+    trimOldestLink(root_hash_bytes, SFPP_HASH_SIZE);
+    chain_count--;
+}
+
+// D7: canon rows outside the service window are gone even when the row cap is not reached.
+const uint32_t nowS = sfppStampNow();
+if (nowS > kRetentionS) {
+    sqlite3_reset(trimOldByTimeStmt);
+    sqlite3_bind_int(trimOldByTimeStmt, 1, SFPP_HASH_SIZE);
+    sqlite3_bind_blob(trimOldByTimeStmt, 2, root_hash_bytes, SFPP_HASH_SIZE, SQLITE_STATIC);
+    sqlite3_bind_int64(trimOldByTimeStmt, 3, (sqlite3_int64)(nowS - kRetentionS));
+    sqlite3_step(trimOldByTimeStmt);
+    sqlite3_reset(trimOldByTimeStmt);
+}
+// evict old messages from scratch
+pruneScratchQueue();
+
+if (memfll(root_hash_bytes, '\0', SFPP_HASH_SIZE)) {
+    LOG_WARN("No root hash found, not sending");
+    return portduino_config.sfpp_announce_interval * 60 * 1000;
+}
+
+// Enumeration mode: the chain announce, scratch push and re-injection are off. The authority
+// advertises one bucket per tick; the next advert is the retry for any unfinished exchange.
+if (portduino_config.sfpp_repair != SFPP_REPAIR_CHAIN) {
+    expireEnumExchange();
+    expireEnumLate();
+    if (portduino_config.sfpp_enum_listen_only)
+        return (int32_t)portduino_config.sfpp_enum_interval * 60 * 1000;
+    pumpEnumRetries();
+    // F3.5: the writer-missed sweep has its own timer, independent of the advert cadence.
+    if (enumLastScratchSweepMs == 0 || Throttle::hasElapsed(enumLastScratchSweepMs, scratchSweepMs())) {
+        enumLastScratchSweepMs = Time::getMillis();
+        pushScratchRows();
+    }
+    if (drainOneEnumFrame())
+        return enumDrainIntervalMs(); // serving a request takes priority over the advert cadence
+    // Every archive advertises, but not in the middle of an exchange or with a pull queued.
+    if (!enumExchangeActive && enumPending.empty() && !enumLateActive)
+        advertiseOneBucket(root_hash_bytes, SFPP_HASH_SIZE);
+    startPendingPull();
+    if (enumExchangeActive)
+        return 5 * 1000; // pump the probe idle and overall timeout while an exchange is in flight
+    if (!enumPending.empty())
+        return enumDrainIntervalMs(); // a paced pending pull is waiting
+    if (enumLateActive)
+        return 5 * 1000; // tighten the late-frame window expiry
+    // Every archive advertises; the scratch sweep keeps its own, shorter cadence.
+    const uint32_t advertMs = (uint32_t)portduino_config.sfpp_enum_interval * 60 * 1000;
+    return (int32_t)(scratchSweepMs() < advertMs ? scratchSweepMs() : advertMs);
+}
+
+if (doing_split_send) {
+    LOG_DEBUG("Sending split second half");
+    broadcastLink(split_link_out, true, true);
+    split_link_out = link_object();
+    split_link_out.validObject = false;
+    return portduino_config.sfpp_announce_interval * 60 * 1000;
+}
+
+if (!portduino_config.sfpp_stratum0 && did_announce_last && sendFromScratch(root_hash_bytes)) {
+    LOG_DEBUG("Send from scratch queue");
+    did_announce_last = false;
+    return portduino_config.sfpp_announce_interval * 60 * 1000;
+}
+
+// get tip of chain for this channel
+link_object chain_end = getLinkFromPositionFromTip(0, root_hash_bytes, SFPP_HASH_SIZE);
+
+if (chain_end.rx_time == 0) {
+    if (portduino_config.sfpp_stratum0) {
+        LOG_DEBUG("Stratum0 with no messages on chain, sending empty announce");
+    } else {
+        LOG_DEBUG("Non-stratum0 with no chain, not sending");
+        return portduino_config.sfpp_announce_interval * 60 * 1000;
+    }
+
+    // first attempt at a chain-only announce with no messages
+    meshtastic_StoreForwardPlusPlus storeforward = meshtastic_StoreForwardPlusPlus_init_zero;
+    storeforward.sfpp_message_type = meshtastic_StoreForwardPlusPlus_SFPP_message_type_CANON_ANNOUNCE;
+    storeforward.root_hash.size = SFPP_HASH_SIZE;
+    memcpy(storeforward.root_hash.bytes, root_hash_bytes, SFPP_HASH_SIZE);
+
+    storeforward.encapsulated_rxtime = 0;
+    // storeforward.
+    meshtastic_MeshPacket *p = allocDataProtobuf(storeforward);
+    p->to = NODENUM_BROADCAST;
+    p->decoded.want_response = false;
+    p->priority = meshtastic_MeshPacket_Priority_BACKGROUND;
+    p->channel = 0;
+    p->hop_limit = portduino_config.sfpp_hops;
+    p->hop_start = portduino_config.sfpp_hops;
+    LOG_INFO("Send packet to mesh payload size %u", p->decoded.payload.size);
+    sendSfppPacket(p, RX_SRC_LOCAL, true);
+
+    did_announce_last = true;
+    return portduino_config.sfpp_announce_interval * 60 * 1000;
+}
+
+// broadcast the tip of the chain
+// todo just send the link object
+canonAnnounce(chain_end);
+did_announce_last = true;
+// eventually timeout things on the scratch queue
+return portduino_config.sfpp_announce_interval * 60 * 1000;
 }
 
 void StoreForwardPlusPlusModule::handleEncrypted(const meshtastic_MeshPacket *mp, const meshtastic_MeshPacket *p_encrypted)
@@ -924,11 +923,6 @@ void StoreForwardPlusPlusModule::handleEncrypted(const meshtastic_MeshPacket *mp
 
 ProcessMessage StoreForwardPlusPlusModule::handleReceived(const meshtastic_MeshPacket &mp)
 {
-    // To avoid terrible time problems, require NTP or GPS time
-    if (getRTCQuality() < RTCQualityNTP) {
-        return ProcessMessage::CONTINUE;
-    }
-
     // A legacy CLIENT_HISTORY from a phone connected to this archive. Checked before the from==0
     // guard below, because the phone sends the request as the local node.
     if (mp.which_payload_variant == meshtastic_MeshPacket_decoded_tag &&
@@ -1464,7 +1458,7 @@ void StoreForwardPlusPlusModule::handleLegacyClientHistory(const meshtastic_Mesh
             windowS = requested;
     }
 
-    uint32_t now = getValidTime(RTCQualityNTP, true);
+    uint32_t now = sfppStampNow();
     uint32_t since = now > windowS ? now - windowS : 0;
     uint32_t cursor = 0;
     if (req->which_variant == meshtastic_StoreAndForward_history_tag)
@@ -1490,6 +1484,11 @@ void StoreForwardPlusPlusModule::handleLegacyClientHistory(const meshtastic_Mesh
             item.id = (PacketId)sqlite3_column_int64(legacyHistoryStmt, 1);
             uint32_t destination = (uint32_t)sqlite3_column_int64(legacyHistoryStmt, 2);
             item.rx_time = (uint32_t)sqlite3_column_int64(legacyHistoryStmt, 3);
+            if (sqlite3_column_int(legacyHistoryStmt, 6) != 0) {
+                const uint32_t uptime = Time::getUptimeSecs();
+                const uint32_t age = uptime > item.rx_time ? uptime - item.rx_time : 0;
+                item.rx_time = now > age ? now - age : 0;
+            }
             if (item.rx_time > lastServedRxTime)
                 lastServedRxTime = item.rx_time;
             const unsigned char *text = sqlite3_column_text(legacyHistoryStmt, 4);
@@ -2002,7 +2001,9 @@ bool StoreForwardPlusPlusModule::addToChain(link_object &lo)
     // message_hash
     sqlite3_bind_blob(chain_insert_stmt, 6, lo.message_hash, SFPP_HASH_SIZE, NULL);
     // rx_time
-    sqlite3_bind_int(chain_insert_stmt, 7, lo.rx_time);
+    const bool bootRelative = !sfppProperClock();
+    const uint32_t stamp = bootRelative ? Time::getUptimeSecs() : lo.rx_time;
+    sqlite3_bind_int(chain_insert_stmt, 7, stamp);
     // commit_hash
     sqlite3_bind_blob(chain_insert_stmt, 8, lo.commit_hash, SFPP_HASH_SIZE, NULL);
     // payload
@@ -2012,6 +2013,7 @@ bool StoreForwardPlusPlusModule::addToChain(link_object &lo)
     // short_id and checksum, derived once here rather than on every advert
     sqlite3_bind_int64(chain_insert_stmt, 11, sfppsr::shortId(lo.message_hash, lo.message_hash_len));
     sqlite3_bind_int64(chain_insert_stmt, 12, (sqlite3_int64)sfppsr::checksumContribution(lo.message_hash, lo.message_hash_len));
+    sqlite3_bind_int(chain_insert_stmt, 13, bootRelative ? 1 : 0);
     int res = sqlite3_step(chain_insert_stmt);
     if (res != SQLITE_OK && res != SQLITE_DONE) {
         LOG_ERROR("StoreForwardpp Cannot step: %s", sqlite3_errmsg(ppDb));
@@ -2039,9 +2041,12 @@ bool StoreForwardPlusPlusModule::addToScratch(link_object &lo)
     // message_hash
     sqlite3_bind_blob(scratch_insert_stmt, 6, lo.message_hash, SFPP_HASH_SIZE, NULL);
     // rx_time
-    sqlite3_bind_int(scratch_insert_stmt, 7, lo.rx_time);
+    const bool bootRelative = !sfppProperClock();
+    const uint32_t stamp = bootRelative ? Time::getUptimeSecs() : lo.rx_time;
+    sqlite3_bind_int(scratch_insert_stmt, 7, stamp);
     // payload
     sqlite3_bind_text(scratch_insert_stmt, 8, lo.payload.c_str(), lo.payload.length(), NULL);
+    sqlite3_bind_int(scratch_insert_stmt, 9, bootRelative ? 1 : 0);
 
     int res = sqlite3_step(scratch_insert_stmt);
     if (res != SQLITE_OK) {
@@ -2517,7 +2522,7 @@ StoreForwardPlusPlusModule::getLinkFromPositionFromTip(uint32_t _count, uint8_t 
 void StoreForwardPlusPlusModule::pruneScratchQueue()
 {
     // Very little utility in holding on to very old scratch messages
-    sqlite3_bind_int(pruneScratchQueueStmt, 1, time(nullptr) - 60 * 60 * 6);
+    sqlite3_bind_int(pruneScratchQueueStmt, 1, sfppStampNow() - 60 * 60 * 6);
     int res = sqlite3_step(pruneScratchQueueStmt);
     if (res != SQLITE_OK && res != SQLITE_DONE) {
         LOG_ERROR("StoreForwardpp Prune Scratch sqlite error %u, %s", res, sqlite3_errmsg(ppDb));
@@ -2707,13 +2712,15 @@ void StoreForwardPlusPlusModule::addToCanonScratch(link_object &lo)
     // message_hash
     sqlite3_bind_blob(canon_scratch_insert_stmt, 6, lo.message_hash, lo.message_hash_len, NULL);
     // rx_time
-    sqlite3_bind_int(canon_scratch_insert_stmt, 7, lo.rx_time);
+    const bool bootRelative = !sfppProperClock();
+    const uint32_t stamp = bootRelative ? Time::getUptimeSecs() : lo.rx_time;
+    sqlite3_bind_int(canon_scratch_insert_stmt, 7, stamp);
     // commit_hash
     sqlite3_bind_blob(canon_scratch_insert_stmt, 8, lo.commit_hash, lo.commit_hash_len, NULL);
     // payload
     sqlite3_bind_text(canon_scratch_insert_stmt, 9, lo.payload.c_str(), lo.payload.length(), NULL);
-
     sqlite3_bind_int(canon_scratch_insert_stmt, 10, lo.counter);
+    sqlite3_bind_int(canon_scratch_insert_stmt, 11, bootRelative ? 1 : 0);
     int res = sqlite3_step(canon_scratch_insert_stmt);
     if (res != SQLITE_OK && res != SQLITE_DONE) {
         LOG_ERROR("StoreForwardpp canon_scratch_insert_stmt Cannot step %u: %s", res, sqlite3_errmsg(ppDb));
@@ -4323,13 +4330,16 @@ bool StoreForwardPlusPlusModule::insertCanonObject(uint32_t to, uint32_t from, u
     sqlite3_bind_blob(chain_insert_stmt, 4, root_hash, SFPP_HASH_SIZE, SQLITE_STATIC);
     sqlite3_bind_blob(chain_insert_stmt, 5, cipher, (int)cipherLen, SQLITE_STATIC);
     sqlite3_bind_blob(chain_insert_stmt, 6, hash, SFPP_HASH_SIZE, SQLITE_STATIC);
-    sqlite3_bind_int64(chain_insert_stmt, 7, (sqlite3_int64)rxTime);
+    const bool bootRelative = !sfppProperClock();
+    const uint32_t stamp = bootRelative ? Time::getUptimeSecs() : rxTime;
+    sqlite3_bind_int64(chain_insert_stmt, 7, (sqlite3_int64)stamp);
     // A unique non-zero commit hash keeps trimOldestLink deleting one row rather than every zero row.
     sqlite3_bind_blob(chain_insert_stmt, 8, hash, SFPP_HASH_SIZE, SQLITE_STATIC);
     sqlite3_bind_text(chain_insert_stmt, 9, "", 0, SQLITE_STATIC);
     sqlite3_bind_int64(chain_insert_stmt, 10, (sqlite3_int64)counter);
     sqlite3_bind_int64(chain_insert_stmt, 11, (sqlite3_int64)sfppsr::shortId(hash, SFPP_HASH_SIZE));
     sqlite3_bind_int64(chain_insert_stmt, 12, (sqlite3_int64)sfppsr::checksumContribution(hash, SFPP_HASH_SIZE));
+    sqlite3_bind_int(chain_insert_stmt, 13, bootRelative ? 1 : 0);
 
     const int res = sqlite3_step(chain_insert_stmt);
     sqlite3_reset(chain_insert_stmt);
@@ -4349,7 +4359,7 @@ bool StoreForwardPlusPlusModule::storeRecoveredObject(const sfppframe::Replay &r
         return true;
     }
 
-    const uint32_t now = getValidTime(RTCQuality::RTCQualityNTP, true);
+    const uint32_t now = sfppStampNow();
     const uint32_t rxTime = replay.heardAgoS <= now ? now - replay.heardAgoS : now;
     if (!insertCanonObject(replay.to, replay.from, replay.id, replay.ciphertext.data(), replay.ciphertext.size(), hash, rxTime,
                            root_hash, bucket))
