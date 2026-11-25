@@ -1301,7 +1301,7 @@ bool StoreForwardPlusPlusModule::handleReceivedProtobuf(const meshtastic_MeshPac
                     pendingRun = true;
                 }
                 // timebox to no more than an hour old
-                if (incoming_link.rx_time > getValidTime(RTCQuality::RTCQualityNTP, true) - rebroadcastTimeout) {
+                if (incoming_link.rx_time > sfppStampNow() - rebroadcastTimeout) {
                     // if this packet is new to us, we rebroadcast it
                     rebroadcastLinkObject(incoming_link);
                 } else {
@@ -1324,7 +1324,7 @@ bool StoreForwardPlusPlusModule::handleReceivedProtobuf(const meshtastic_MeshPac
                     removeFromScratch(incoming_link.message_hash, incoming_link.message_hash_len);
                 } else {
                     // if this packet is new to us, we rebroadcast it, but only up to an hour old
-                    if (incoming_link.rx_time > getValidTime(RTCQuality::RTCQualityNTP, true) - rebroadcastTimeout) {
+                    if (incoming_link.rx_time > sfppStampNow() - rebroadcastTimeout) {
                         rebroadcastLinkObject(incoming_link);
                     } else {
                         LOG_DEBUG("StoreForwardpp Got previously unseen text, but not rebroadcasting because rxtime was %u",
@@ -1359,7 +1359,7 @@ bool StoreForwardPlusPlusModule::handleReceivedProtobuf(const meshtastic_MeshPac
                     !isInCanonScratch(incoming_link.message_hash, incoming_link.message_hash_len)) {
                     addToScratch(incoming_link);
                     LOG_INFO("StoreForwardpp added incoming non-canon message to scratch");
-                    if (incoming_link.rx_time > getValidTime(RTCQuality::RTCQualityNTP, true) - rebroadcastTimeout) {
+                    if (incoming_link.rx_time > sfppStampNow() - rebroadcastTimeout) {
                         rebroadcastLinkObject(incoming_link);
                     } else {
                         LOG_DEBUG("StoreForwardpp Got previously unseen text, but not rebroadcasting because rxtime was &u",
@@ -3724,7 +3724,7 @@ void StoreForwardPlusPlusModule::handleItemRequest(const meshtastic_MeshPacket &
 
     const uint32_t first = list.scope.bucket * sfppsr::kBucketObjects + 1;
     const uint32_t last = first + sfppsr::kBucketObjects - 1;
-    const uint32_t now = getValidTime(RTCQuality::RTCQualityNTP, true);
+    const uint32_t now = sfppStampNow();
 
     for (pinsketch::Element wanted : list.ids) {
         // Already queued for this requester: do not duplicate it, just refresh the entry.
@@ -4092,7 +4092,7 @@ void StoreForwardPlusPlusModule::pushScratchRows()
             ++it;
     }
 
-    const uint32_t now = getValidTime(RTCQuality::RTCQualityNTP, true);
+    const uint32_t now = sfppStampNow();
     sfppsr::Scope scope;
     copyScopeRoot(root, SFPP_HASH_SIZE, scope, 0, false);
 
@@ -4158,7 +4158,7 @@ bool StoreForwardPlusPlusModule::acceptPushedItemFrame(const meshtastic_MeshPack
     lo.to = replay.to;
     lo.from = replay.from;
     lo.id = replay.id;
-    const uint32_t now = getValidTime(RTCQuality::RTCQualityNTP, true);
+    const uint32_t now = sfppStampNow();
     lo.rx_time = replay.heardAgoS <= now ? now - replay.heardAgoS : now;
     memcpy(lo.root_hash, root, SFPP_HASH_SIZE);
     lo.root_hash_len = SFPP_HASH_SIZE;
