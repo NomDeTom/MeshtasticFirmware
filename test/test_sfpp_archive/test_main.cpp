@@ -314,6 +314,27 @@ bool readStoredRow(PacketId id, StoredRow &row)
     return found;
 }
 
+uint32_t storedRowCount(PacketId id)
+{
+    sqlite3 *db = nullptr;
+    if (sqlite3_open(dbFile().c_str(), &db) != SQLITE_OK) {
+        if (db)
+            sqlite3_close(db);
+        return 0;
+    }
+    sqlite3_stmt *stmt = nullptr;
+    uint32_t count = 0;
+    if (sqlite3_prepare_v2(db, "select count(*) from channel_messages where packet_id=?;", -1, &stmt, nullptr) == SQLITE_OK) {
+        sqlite3_bind_int64(stmt, 1, id);
+        if (sqlite3_step(stmt) == SQLITE_ROW)
+            count = (uint32_t)sqlite3_column_int64(stmt, 0);
+    }
+    if (stmt)
+        sqlite3_finalize(stmt);
+    sqlite3_close(db);
+    return count;
+}
+
 void setStoredRxTime(PacketId id, uint32_t rxTime)
 {
     sqlite3 *db = nullptr;
@@ -586,6 +607,30 @@ void test_ingestStoresTextWithPayloadAndHashes()
 
 // The store and the frame splitter must hash a message identically; if they drift, a frame's key
 // stops matching the row it came from and no replay can ever verify.
+// One message heard as two ciphertexts is one object; the copy heard from the sender replaces a
+// relay's copy, so a relay-stripped second ciphertext does not become a second object.
+void test_archive_keeps_one_object_for_two_ciphertexts()
+{
+    const PacketId id = TEXT_ID + 0x200;
+    meshtastic_MeshPacket mp = makeText(REMOTE_NODE, id, "one message, two copies", getValidTime(RTCQualityNTP, true));
+
+    mp.relay_node = 0x5b; // a relay's copy
+    meshtastic_MeshPacket relay = makeEncryptedCopy(mp);
+    relay.encrypted.bytes[0] ^= 0xFF; // same (from, id, to), different ciphertext
+    TEST_ASSERT_EQUAL(ProcessMessage::CONTINUE, testSfpp->ingest(mp, &relay));
+    TEST_ASSERT_EQUAL_UINT32(1, storedRowCount(id));
+
+    mp.relay_node = nodeDB->getLastByteOfNodeNum(REMOTE_NODE); // the sender's copy
+    meshtastic_MeshPacket sender = makeEncryptedCopy(mp);
+    TEST_ASSERT_EQUAL(ProcessMessage::CONTINUE, testSfpp->ingest(mp, &sender));
+
+    TEST_ASSERT_EQUAL_UINT32(1, storedRowCount(id));
+    StoredRow row;
+    TEST_ASSERT_TRUE(readStoredRow(id, row));
+    TEST_ASSERT_EQUAL_UINT(sender.encrypted.size, row.encrypted.size());
+    TEST_ASSERT_EQUAL_MEMORY(sender.encrypted.bytes, row.encrypted.data(), row.encrypted.size());
+}
+
 void test_storedMessageHashMatchesTheFrameHash()
 {
     TEST_ASSERT_TRUE(ingestOneText("hash me"));
@@ -1241,6 +1286,7 @@ void setup()
 
     UNITY_BEGIN();
     RUN_TEST(test_ingestStoresTextWithPayloadAndHashes);
+    RUN_TEST(test_archive_keeps_one_object_for_two_ciphertexts);
     RUN_TEST(test_storedMessageHashMatchesTheFrameHash);
     RUN_TEST(test_announceCarriesTheStoredTip);
     RUN_TEST(test_linkRequestReadsTheStoredTextBack);

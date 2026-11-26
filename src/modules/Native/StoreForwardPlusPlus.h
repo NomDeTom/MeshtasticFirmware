@@ -121,6 +121,8 @@ class StoreForwardPlusPlusModule : public ProtobufModule<meshtastic_StoreForward
     sqlite3 *ppDb;
     sqlite3_stmt *chain_insert_stmt;
     sqlite3_stmt *scratch_insert_stmt;
+    sqlite3_stmt *identityStmt;
+    sqlite3_stmt *replaceCopyStmt;
     sqlite3_stmt *checkDupMessageHash;
     sqlite3_stmt *checkDupCommitHash;
     sqlite3_stmt *checkScratch;
@@ -318,6 +320,9 @@ class StoreForwardPlusPlusModule : public ProtobufModule<meshtastic_StoreForward
 
     // Adds the given link object to the canonical chain database
     bool addToChain(link_object &);
+    // A re-heard message is the same object even if a relay stored a different ciphertext.
+    bool findMessageByIdentity(const link_object &lo, uint8_t *hashOut);
+    void replaceStoredCopy(const uint8_t *oldHash, const link_object &lo);
 
     // Adds an incoming text message to the scratch database
     bool addToScratch(link_object &);

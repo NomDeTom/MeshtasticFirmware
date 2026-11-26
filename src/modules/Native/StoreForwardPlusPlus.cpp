@@ -426,6 +426,14 @@ StoreForwardPlusPlusModule::StoreForwardPlusPlusModule()
         encrypted_bytes, message_hash, rx_time, commit_hash, payload, counter, short_id, checksum) \
         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);",
                        -1, &chain_insert_stmt, NULL);
+    sqlite3_prepare_v2(ppDb,
+                       "select message_hash from channel_messages where sender=? and packet_id=? and destination=? "
+                       "and substr(root_hash,1,?)=? limit 1;",
+                       -1, &identityStmt, NULL);
+    sqlite3_prepare_v2(ppDb,
+                       "update channel_messages set encrypted_bytes=?, message_hash=?, short_id=?, checksum=? "
+                       "where message_hash=?;",
+                       -1, &replaceCopyStmt, NULL);
 
     // Both identifiers are stored beside the object, so summarising a bucket never rehashes and a
     // restart costs a query rather than a pass over the chain.
@@ -578,6 +586,8 @@ StoreForwardPlusPlusModule::~StoreForwardPlusPlusModule()
     sqlite3_stmt *statements[] = {
         chain_insert_stmt,
         scratch_insert_stmt,
+        identityStmt,
+        replaceCopyStmt,
         checkDupMessageHash,
         checkDupCommitHash,
         checkScratch,
@@ -898,6 +908,14 @@ void StoreForwardPlusPlusModule::handleEncrypted(const meshtastic_MeshPacket *mp
     if (lo.from == 0)
         lo.from = nodeDB->getNodeNum();
 
+    uint8_t existing[SFPP_HASH_SIZE];
+    const bool senderCopy = mp->relay_node == nodeDB->getLastByteOfNodeNum(lo.from);
+    if (findMessageByIdentity(lo, existing)) {
+        if (senderCopy && memcmp(existing, lo.message_hash, SFPP_HASH_SIZE) != 0)
+            replaceStoredCopy(existing, lo);
+        return;
+    }
+
     if (isInDB(lo.message_hash, lo.message_hash_len) && isInScratch(lo.message_hash, lo.message_hash_len) &&
         isInCanonScratch(lo.message_hash, lo.message_hash_len)) {
         return;
@@ -973,6 +991,14 @@ ProcessMessage StoreForwardPlusPlusModule::handleReceived(const meshtastic_MeshP
 
     if (mp.decoded.portnum == meshtastic_PortNum_TEXT_MESSAGE_APP && mp.to == NODENUM_BROADCAST) {
         link_object lo = ingestTextPacket(mp, currentEncrypted);
+
+        uint8_t existing[SFPP_HASH_SIZE];
+        const bool senderCopy = mp.relay_node == nodeDB->getLastByteOfNodeNum(lo.from);
+        if (findMessageByIdentity(lo, existing)) {
+            if (senderCopy && memcmp(existing, lo.message_hash, SFPP_HASH_SIZE) != 0)
+                replaceStoredCopy(existing, lo);
+            return ProcessMessage::CONTINUE;
+        }
 
         if (isInDB(lo.message_hash, lo.message_hash_len)) {
             LOG_DEBUG("StoreForwardpp Found text message in chain DB");
@@ -1945,6 +1971,40 @@ bool StoreForwardPlusPlusModule::sendFromScratch(uint8_t *root_hash)
         LOG_INFO("StoreForwardpp No messages in scratch for this root hash");
         return false;
     }
+}
+
+bool StoreForwardPlusPlusModule::findMessageByIdentity(const link_object &lo, uint8_t *hashOut)
+{
+    if (lo.root_hash_len == 0)
+        return false;
+    sqlite3_reset(identityStmt);
+    sqlite3_bind_int64(identityStmt, 1, (sqlite3_int64)lo.from);
+    sqlite3_bind_int64(identityStmt, 2, (sqlite3_int64)lo.id);
+    sqlite3_bind_int64(identityStmt, 3, (sqlite3_int64)lo.to);
+    sqlite3_bind_int(identityStmt, 4, (int)lo.root_hash_len);
+    sqlite3_bind_blob(identityStmt, 5, lo.root_hash, lo.root_hash_len, NULL);
+    bool found = false;
+    if (sqlite3_step(identityStmt) == SQLITE_ROW) {
+        const uint8_t *hash = (const uint8_t *)sqlite3_column_blob(identityStmt, 0);
+        if (hash && sqlite3_column_bytes(identityStmt, 0) == (int)SFPP_HASH_SIZE) {
+            memcpy(hashOut, hash, SFPP_HASH_SIZE);
+            found = true;
+        }
+    }
+    sqlite3_reset(identityStmt);
+    return found;
+}
+
+void StoreForwardPlusPlusModule::replaceStoredCopy(const uint8_t *oldHash, const link_object &lo)
+{
+    sqlite3_reset(replaceCopyStmt);
+    sqlite3_bind_blob(replaceCopyStmt, 1, lo.encrypted_bytes, (int)lo.encrypted_len, NULL);
+    sqlite3_bind_blob(replaceCopyStmt, 2, lo.message_hash, SFPP_HASH_SIZE, NULL);
+    sqlite3_bind_int64(replaceCopyStmt, 3, (sqlite3_int64)sfppsr::shortId(lo.message_hash, SFPP_HASH_SIZE));
+    sqlite3_bind_int64(replaceCopyStmt, 4, (sqlite3_int64)sfppsr::checksumContribution(lo.message_hash, SFPP_HASH_SIZE));
+    sqlite3_bind_blob(replaceCopyStmt, 5, oldHash, SFPP_HASH_SIZE, NULL);
+    sqlite3_step(replaceCopyStmt);
+    sqlite3_reset(replaceCopyStmt);
 }
 
 bool StoreForwardPlusPlusModule::addToChain(link_object &lo)
