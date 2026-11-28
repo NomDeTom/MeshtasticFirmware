@@ -73,29 +73,29 @@ int32_t StoreForwardPlusPlusModule::runOnce()
         return 10 * 1000;
     }
 
-    // One bucket is advertised per tick; the next advert is the retry for an unfinished exchange.
-    {
-        expireEnumExchange();
-        expireEnumLate();
-        if (portduino_config.sfpp_enum_listen_only)
-            return (int32_t)portduino_config.sfpp_enum_interval * 60 * 1000;
-        pumpEnumRetries();
-        if (drainOneEnumFrame())
-            return enumDrainIntervalMs(); // serving a request takes priority over the advert cadence
-        // Every archive advertises, but not in the middle of an exchange or with a pull queued.
-        if (!enumExchangeActive && enumPending.empty() && !enumLateActive)
-            advertiseWindow(root_hash_bytes, SFPP_HASH_SIZE);
-        startPendingPull();
-        if (enumExchangeActive)
-            return 5 * 1000; // pump the probe idle and overall timeout while an exchange is in flight
-        if (!enumPending.empty())
-            return enumDrainIntervalMs(); // a paced pending pull is waiting
-        if (enumLateActive)
-            return 5 * 1000; // tighten the late-frame window expiry
-        // Every archive advertises.
-        const uint32_t advertMs = (uint32_t)portduino_config.sfpp_enum_interval * 60 * 1000;
+    // The hole ledger is the only thing that sends a request; serving goes first.
+    const uint32_t advertMs = (uint32_t)portduino_config.sfpp_enum_interval * 60 * 1000;
+    if (portduino_config.sfpp_enum_listen_only) {
+        pumpLedger(); // expires holes; never sends
         return (int32_t)advertMs;
     }
+    if (drainOneEnumFrame())
+        return enumDrainIntervalMs();
+    // Every archive advertises, but not while a request is in flight or one is due.
+    if (pulls_.empty() && !ledgerDueNow())
+        advertiseWindow(root_hash_bytes, SFPP_HASH_SIZE);
+    pumpLedger();
+    if (!pulls_.empty())
+        return 5 * 1000; // watch the progress deadlines
+    uint32_t dueAt = 0;
+    if (ledger_.nextDueAt(dueAt)) {
+        const int32_t wait = (int32_t)(dueAt - Time::getMillis());
+        if (wait <= (int32_t)enumDrainIntervalMs())
+            return enumDrainIntervalMs();
+        if ((uint32_t)wait < advertMs)
+            return wait;
+    }
+    return (int32_t)advertMs;
 }
 
 bool StoreForwardPlusPlusModule::buildBucketSummary(const uint8_t *root_hash, size_t root_hash_len, uint32_t bucket,
