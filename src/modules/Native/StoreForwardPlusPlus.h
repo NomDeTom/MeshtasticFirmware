@@ -34,6 +34,7 @@ class StoreForwardPlusPlusModule : public ProtobufModule<meshtastic_StoreForward
     uint32_t testChannelTexts(uint8_t hash) const { return channelTexts[hash]; }
     uint32_t testOpaquePackets(uint8_t hash) const { return opaquePackets[hash]; }
     uint32_t testSketchSkips() const { return enumSketchSkips; }
+    sfppledger::HoleLedger &testLedger() { return ledger_; }
     const sfppledger::HoleLedger &testLedger() const { return ledger_; }
     size_t testPullsInFlight() const { return pulls_.size(); }
     uint32_t testPullDeadline(size_t index) const { return pulls_[index].deadlineMs; }
@@ -276,6 +277,7 @@ class StoreForwardPlusPlusModule : public ProtobufModule<meshtastic_StoreForward
         uint32_t lastDifference = 0; // the last difference observed with this peer, 0 when unknown
         uint32_t advertCount = 0;    // the summary its last advert carried
         uint64_t advertChecksum = 0;
+        pinsketch::Sketch advertSketch; // the set that summary describes, to verify a fold
         bool summaryKnown = false;
     };
     void notePeerDifference(NodeNum peer, const uint8_t *root, uint32_t difference);
