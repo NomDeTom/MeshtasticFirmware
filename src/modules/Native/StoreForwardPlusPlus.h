@@ -42,6 +42,11 @@ class StoreForwardPlusPlusModule : public ProtobufModule<meshtastic_StoreForward
     size_t testPullsInFlight() const { return pulls_.size(); }
     uint32_t testPullDeadline(size_t index) const { return pulls_[index].deadlineMs; }
     size_t testServeWindowUsed() const { return serveWindowSends.size(); }
+    void testSpendServeBudget(size_t frames)
+    {
+        for (size_t i = 0; i < frames; i++)
+            consumeServeBudget();
+    }
     uint32_t testPerRequesterIntervalMs() const { return perRequesterIntervalMs(); }
     uint32_t testPeerSignatureOverhead(NodeNum peer) const
     {

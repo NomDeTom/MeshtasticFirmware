@@ -5153,13 +5153,16 @@ void test_churning_requester_cannot_hold_the_last_slot_from_a_newcomer()
     TEST_ASSERT_TRUE(drainReaches(newcomer, 32));
 }
 
-// The declared pacing is the larger of the drain shared round-robin with the queued requesters and
-// the serve window's per-requester fair share (30 frames per 10 min). At the default 2 s drain the
-// fair share binds; at 20 s the round robin does.
+// The declared pacing is the drain shared round-robin with the queued requesters. The serve window's
+// fair share (30 frames per 10 min) slows it only once the window cannot give a newcomer that share:
+// a fast archive with room declares its real 2 s, so one lost frame does not cost a 10 min deadline.
 void test_declared_pacing_counts_queued_requesters()
 {
     ingestAuthority(3);
-    TEST_ASSERT_EQUAL_UINT32(20000, authority->testPerRequesterIntervalMs()); // 10 min / 30 frames, not the 2 s drain
+    TEST_ASSERT_EQUAL_UINT32(2000, authority->testPerRequesterIntervalMs()); // the window has room: the 2 s drain
+
+    authority->testSpendServeBudget(20);                                      // 10 frames left, under one requester's share of 30
+    TEST_ASSERT_EQUAL_UINT32(20000, authority->testPerRequesterIntervalMs()); // 10 min / 30 frames
 
     portduino_config.sfpp_enum_drain_ms = 20000;
     TEST_ASSERT_EQUAL_UINT32(20000, authority->testPerRequesterIntervalMs());
