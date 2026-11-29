@@ -106,8 +106,12 @@ bool HoleLedger::nextDue(uint32_t nowMs, DueRequest &out)
             anyUnstruck = true;
             if (peerBudgetLeft(candidate.peer, nowMs) == 0)
                 continue;
-            if (source == nullptr || rankedLoss(candidate.peer) < rankedLoss(source->peer) ||
-                (rankedLoss(candidate.peer) == rankedLoss(source->peer) && candidate.attempts < source->attempts))
+            const uint8_t loss = rankedLoss(candidate.peer);
+            const uint8_t bestLoss = source == nullptr ? 0 : rankedLoss(source->peer);
+            if (source == nullptr || loss < bestLoss ||
+                (loss == bestLoss && rankedSamples(candidate.peer) > rankedSamples(source->peer)) ||
+                (loss == bestLoss && rankedSamples(candidate.peer) == rankedSamples(source->peer) &&
+                 candidate.attempts < source->attempts))
                 source = &candidate;
         }
         if (!anyUnstruck) {
@@ -214,6 +218,7 @@ void HoleLedger::notePeerStrike(uint32_t peer, uint32_t nowMs)
     if (record->strikes < 0xFFFF)
         record->strikes++;
     record->lastStrikeMs = nowMs;
+    record->demoted = true;
 }
 
 uint8_t HoleLedger::peerBudgetLeft(uint32_t peer, uint32_t nowMs) const
@@ -236,17 +241,33 @@ uint32_t HoleLedger::peerReadyAt(uint32_t peer, uint32_t nowMs) const
     return findPeer(peer)->windowStartMs + kPeerWindowMs;
 }
 
-void HoleLedger::setPeerLoss(uint32_t peer, uint8_t lossPercent, bool rated)
+void HoleLedger::setPeerLoss(uint32_t peer, uint8_t lossPercent, bool rated, uint16_t samples)
 {
     PeerRecord *record = peerRecord(peer);
     record->lossPercent = lossPercent > 100 ? 100 : lossPercent;
     record->rated = rated;
+    record->samples = samples;
+}
+
+void HoleLedger::notePeerServed(uint32_t peer)
+{
+    PeerRecord *record = findPeer(peer);
+    if (record != nullptr)
+        record->demoted = false;
 }
 
 uint8_t HoleLedger::rankedLoss(uint32_t peer) const
 {
     const PeerRecord *record = findPeer(peer);
+    if (record != nullptr && record->demoted)
+        return 101; // below every measured loss
     return record != nullptr && record->rated ? record->lossPercent : 50;
+}
+
+uint16_t HoleLedger::rankedSamples(uint32_t peer) const
+{
+    const PeerRecord *record = findPeer(peer);
+    return record == nullptr ? 0 : record->samples;
 }
 
 void HoleLedger::chargePeer(uint32_t peer, uint32_t nowMs)

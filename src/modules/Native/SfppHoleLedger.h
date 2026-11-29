@@ -82,7 +82,9 @@ class HoleLedger
 
     // The peer's measured loss: sources are asked lowest loss first (an unrated peer counts as 50%),
     // and a failed request backs off longer from a lossier peer, up to twice as long.
-    void setPeerLoss(uint32_t peer, uint8_t lossPercent, bool rated);
+    void setPeerLoss(uint32_t peer, uint8_t lossPercent, bool rated, uint16_t samples = 0);
+    // A successful exchange: the peer is serving again and leaves the demoted rank.
+    void notePeerServed(uint32_t peer);
     bool anyInFlight() const;
     // True when this peer is a source of an open or in-flight hole under this root.
     bool hasHolesFrom(const uint8_t *root, uint32_t peer) const;
@@ -126,6 +128,8 @@ class HoleLedger
         uint8_t used = 0;
         uint8_t lossPercent = 0;
         bool rated = false;
+        uint16_t samples = 0;
+        bool demoted = false; // stopped serving: ranked below every measured peer until it serves again
     };
     PeerRecord *peerRecord(uint32_t peer);
     const PeerRecord *findPeer(uint32_t peer) const;

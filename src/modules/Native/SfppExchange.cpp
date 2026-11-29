@@ -757,6 +757,8 @@ void StoreForwardPlusPlusModule::endPull(size_t index, const char *result)
         else
             peerLinks_.noteExchange(pull.peer, pull.asked, pull.asked - (uint32_t)std::min<size_t>(pull.ids.size(), pull.asked));
         notePeerLink(pull.peer);
+        if (pull.rx > 0)
+            ledger_.notePeerServed(pull.peer);
     }
     char rootHex[9];
     formatRootHex(pull.root, SFPP_HASH_SIZE, rootHex);
@@ -767,7 +769,9 @@ void StoreForwardPlusPlusModule::endPull(size_t index, const char *result)
 
 void StoreForwardPlusPlusModule::notePeerLink(NodeNum peer)
 {
-    ledger_.setPeerLoss(peer, peerLinks_.lossPercent(peer), peerLinks_.rated(peer));
+    const sfpplink::PeerLink *link = peerLinks_.find(peer);
+    const uint16_t samples = link == nullptr ? 0 : (uint16_t)(link->inboundSamples + link->roundTripSamples);
+    ledger_.setPeerLoss(peer, peerLinks_.lossPercent(peer), peerLinks_.rated(peer), samples);
 }
 
 void StoreForwardPlusPlusModule::finishProbeId(const uint8_t *root, NodeNum peer, pinsketch::Element id)
