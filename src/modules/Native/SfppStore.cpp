@@ -548,9 +548,8 @@ SfppStore::RowAge SfppStore::rowAge(const RowTime &t) const
     return a;
 }
 
-// Restamps rows written by an earlier boot. The age at that boot's last observed second is kept;
-// a known gap is added, and an unknown one only widens the margin. A module restart in the same
-// boot (uptime did not go backwards) keeps its stamps as they are.
+// Restamps an earlier boot's rows: their age at its last second, plus a known gap or a wider
+// margin for an unknown one. A restart within the same boot keeps its stamps.
 void SfppStore::restampPreviousBoot()
 {
     const uint32_t nowUptime = sfppUptimeSecs();
