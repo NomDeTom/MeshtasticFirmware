@@ -141,6 +141,7 @@ class StoreForwardPlusPlusModule : public ProtobufModule<meshtastic_StoreForward
     bool pullAllowed();
     bool ledgerDueNow() const;
     void pumpLedger();
+    void settleQuarantinedHoles();
     void expirePulls();
     void sendDuePull();
     uint32_t pullDeadlineMs(uint32_t frames, NodeNum peer, const uint8_t *root) const;
