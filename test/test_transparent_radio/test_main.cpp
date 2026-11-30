@@ -30,6 +30,7 @@
 #include "TestUtil.h"
 #include <unity.h>
 
+#include "platform/portduino/PortduinoGlue.h"
 #include "platform/portduino/TransparentRadio.h"
 
 #if HAS_TRANSPARENT_RADIO
@@ -45,9 +46,11 @@
 #include <algorithm>
 #include <cstring>
 #include <deque>
+#include <functional>
 #include <pb_decode.h>
 #include <pb_encode.h>
 #include <string>
+#include <unistd.h>
 #include <vector>
 
 static constexpr NodeNum DEVICE_NODE = 0x0D0D0D0D;
@@ -195,7 +198,8 @@ static void deviceSendsLora(const meshtastic_Config_LoRaConfig &lora)
 
 /// The device's answer to want_config: its node number and reboot count, its LoRa config, then config_complete_id.
 static void deviceSendsConfigDump(const meshtastic_Config_LoRaConfig &lora, const char *firmwareVersion = "2.8.3.abcdef0",
-                                  uint32_t rebootCount = 0, NodeNum nodeNum = DEVICE_NODE)
+                                  uint32_t rebootCount = 0, NodeNum nodeNum = DEVICE_NODE,
+                                  const meshtastic_Config_SecurityConfig *security = nullptr)
 {
     meshtastic_FromRadio fr = meshtastic_FromRadio_init_zero;
     fr.which_payload_variant = meshtastic_FromRadio_my_info_tag;
@@ -207,6 +211,13 @@ static void deviceSendsConfigDump(const meshtastic_Config_LoRaConfig &lora, cons
     strncpy(fr.metadata.firmware_version, firmwareVersion, sizeof(fr.metadata.firmware_version) - 1);
     deviceSends(fr);
     deviceSendsLora(lora);
+    if (security) {
+        fr = meshtastic_FromRadio_init_zero;
+        fr.which_payload_variant = meshtastic_FromRadio_config_tag;
+        fr.config.which_payload_variant = meshtastic_Config_security_tag;
+        fr.config.payload_variant.security = *security;
+        deviceSends(fr);
+    }
     fr = meshtastic_FromRadio_init_zero;
     fr.which_payload_variant = meshtastic_FromRadio_config_complete_id_tag;
     fr.config_complete_id = SPECIAL_NONCE_ONLY_CONFIG;
@@ -220,6 +231,28 @@ static void deviceSendsQueueFree(uint32_t freeSlots)
     fr.queueStatus.free = freeSlots;
     fr.queueStatus.maxlen = 16;
     deviceSends(fr);
+}
+
+/// Capture what the host writes to stdout while `fn` runs, for assertions on LOG_ output.
+static std::string captureHostLog(const std::function<void()> &fn)
+{
+    fflush(stdout);
+    const int saved = dup(1);
+    FILE *tmp = tmpfile();
+    TEST_ASSERT_NOT_NULL(tmp);
+    TEST_ASSERT_TRUE(dup2(fileno(tmp), 1) >= 0);
+    fn();
+    fflush(stdout);
+    dup2(saved, 1);
+    close(saved);
+    rewind(tmp);
+    std::string out;
+    char buf[512];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), tmp)) > 0)
+        out.append(buf, n);
+    fclose(tmp);
+    return out;
 }
 
 static meshtastic_AdminMessage adminIn(const meshtastic_ToRadio &tr)
@@ -311,6 +344,7 @@ static meshtastic_MeshPacket *makeOutgoing(PacketId id, uint32_t dueInMs)
 void setUp(void)
 {
     Time::setTestMillis(CLOCK_BASE_MS);
+    portduino_config.lora_transparent_radio_logs = false;
     config = meshtastic_LocalConfig_init_zero;
     config.lora.region = meshtastic_Config_LoRaConfig_RegionCode_US;
     config.lora.use_preset = true;
@@ -745,6 +779,121 @@ void test_full_device_queue_holds_frames_until_space_is_reported(void)
     std::vector<meshtastic_ToRadio> sent = takeToRadio();
     TEST_ASSERT_EQUAL(1, sent.size());
     TEST_ASSERT_EQUAL_HEX32(0x5002, sent[0].packet.id);
+}
+
+// ---------------------------------------------------------------------------
+// Device logs
+// ---------------------------------------------------------------------------
+
+// The device's own log lines (TX done, CRC failures) arrive as FromRadio.log_record frames. meshtasticd runs
+// at LogLevel info, so it must re-emit them at INFO with one fixed prefix the round script can match.
+void test_radio_log_records_are_forwarded_to_the_host(void)
+{
+    bringReady();
+    meshtastic_FromRadio log = meshtastic_FromRadio_init_zero;
+    log.which_payload_variant = meshtastic_FromRadio_log_record_tag;
+    log.log_record.level = meshtastic_LogRecord_Level_DEBUG;
+    strncpy(log.log_record.source, "RadioLibInterface", sizeof(log.log_record.source) - 1);
+    strncpy(log.log_record.message, "Completed sending (id=0x12345678 fr=0x0a0a0a0a to=0xffffffff)",
+            sizeof(log.log_record.message) - 1);
+    const std::string out = captureHostLog([&] {
+        deviceSends(log);
+        radio->runOnce();
+    });
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(out.c_str(), "Radio log: DEBUG Completed sending (id=0x12345678"), out.c_str());
+}
+
+// A log record between config frames must be handled as just another framed FromRadio, not break the handshake.
+void test_a_log_record_during_the_config_dump_does_not_break_the_handshake(void)
+{
+    radio->runOnce();
+    takeToRadio();
+
+    meshtastic_FromRadio fr = meshtastic_FromRadio_init_zero;
+    fr.which_payload_variant = meshtastic_FromRadio_my_info_tag;
+    fr.my_info.my_node_num = DEVICE_NODE;
+    deviceSends(fr);
+    fr = meshtastic_FromRadio_init_zero;
+    fr.which_payload_variant = meshtastic_FromRadio_metadata_tag;
+    strncpy(fr.metadata.firmware_version, "2.8.3.abcdef0", sizeof(fr.metadata.firmware_version) - 1);
+    deviceSends(fr);
+    deviceSendsLora(expectedDeviceLora());
+
+    meshtastic_FromRadio log = meshtastic_FromRadio_init_zero;
+    log.which_payload_variant = meshtastic_FromRadio_log_record_tag;
+    log.log_record.level = meshtastic_LogRecord_Level_DEBUG;
+    strncpy(log.log_record.message, "Packet TX: 1200ms", sizeof(log.log_record.message) - 1);
+    deviceSends(log);
+
+    fr = meshtastic_FromRadio_init_zero;
+    fr.which_payload_variant = meshtastic_FromRadio_config_complete_id_tag;
+    fr.config_complete_id = SPECIAL_NONCE_ONLY_CONFIG;
+    deviceSends(fr);
+
+    const std::string out = captureHostLog([&] { radio->runOnce(); });
+    TEST_ASSERT_EQUAL((int)TransparentRadio::State::Ready, (int)radio->getState());
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(out.c_str(), "Radio log: DEBUG Packet TX: 1200ms"), out.c_str());
+}
+
+// A good reception must be visible at INFO too, with the fields the round needs to pair it with a send.
+void test_good_reception_is_logged_at_info_with_id_from_snr_rssi_and_length(void)
+{
+    bringReady();
+    meshtastic_FromRadio heard = meshtastic_FromRadio_init_zero;
+    heard.which_payload_variant = meshtastic_FromRadio_packet_tag;
+    heard.packet.from = REMOTE_NODE;
+    heard.packet.to = NODENUM_BROADCAST;
+    heard.packet.id = 0x6001;
+    heard.packet.rx_snr = 4.25f;
+    heard.packet.rx_rssi = -101;
+    heard.packet.has_rx_rssi = true;
+    heard.packet.which_payload_variant = meshtastic_MeshPacket_encrypted_tag;
+    heard.packet.encrypted.size = 20;
+    const std::string out = captureHostLog([&] {
+        deviceSends(heard);
+        radio->runOnce();
+    });
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(out.c_str(), "Lora RX: id=0x00006001 fr=0x0b0b0b0b"), out.c_str());
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(out.c_str(), "rxSNR=4.25"), out.c_str());
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(out.c_str(), "rxRSSI=-101"), out.c_str());
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(out.c_str(), "len=36"), out.c_str());
+}
+
+// The YAML switch asks the device for its log stream by setting security.debug_log_api_enabled, preserving
+// the rest of its security config (admin keys in particular).
+void test_log_switch_asks_the_device_for_its_log_stream(void)
+{
+    portduino_config.lora_transparent_radio_logs = true;
+    meshtastic_Config_SecurityConfig deviceSecurity = meshtastic_Config_SecurityConfig_init_zero;
+    deviceSecurity.debug_log_api_enabled = false;
+    deviceSecurity.admin_key_count = 1;
+    deviceSecurity.admin_key[0].size = 32;
+    memset(deviceSecurity.admin_key[0].bytes, 0x42, deviceSecurity.admin_key[0].size);
+
+    radio->runOnce();
+    takeToRadio();
+    deviceSendsConfigDump(expectedDeviceLora(), "2.8.3.abcdef0", 0, DEVICE_NODE, &deviceSecurity);
+    radio->runOnce();
+    TEST_ASSERT_EQUAL((int)TransparentRadio::State::Ready, (int)radio->getState());
+
+    bool saw = false;
+    for (const meshtastic_ToRadio &tr : takeToRadio()) {
+        if (tr.which_payload_variant != meshtastic_ToRadio_packet_tag ||
+            tr.packet.which_payload_variant != meshtastic_MeshPacket_decoded_tag ||
+            tr.packet.decoded.portnum != meshtastic_PortNum_ADMIN_APP)
+            continue;
+        meshtastic_AdminMessage admin = adminIn(tr);
+        if (admin.which_payload_variant != meshtastic_AdminMessage_set_config_tag ||
+            admin.set_config.which_payload_variant != meshtastic_Config_security_tag)
+            continue;
+        const meshtastic_Config_SecurityConfig &sent = admin.set_config.payload_variant.security;
+        TEST_ASSERT_TRUE_MESSAGE(sent.debug_log_api_enabled, "the host must ask for the device's log records");
+        TEST_ASSERT_EQUAL_UINT32(1, sent.admin_key_count);
+        TEST_ASSERT_EQUAL_UINT32(32, sent.admin_key[0].size);
+        TEST_ASSERT_EQUAL_HEX8(0x42, sent.admin_key[0].bytes[0]);
+        saw = true;
+    }
+    TEST_ASSERT_TRUE_MESSAGE(saw, "no security set_config was sent");
 }
 
 // ---------------------------------------------------------------------------
@@ -1248,6 +1397,10 @@ void setup()
     RUN_TEST(test_lora_config_change_is_pushed_to_the_device);
     RUN_TEST(test_reverting_a_config_while_it_is_being_pushed_writes_it_again);
     RUN_TEST(test_airtime_rounds_payload_blocks_before_the_coding_rate);
+    RUN_TEST(test_radio_log_records_are_forwarded_to_the_host);
+    RUN_TEST(test_a_log_record_during_the_config_dump_does_not_break_the_handshake);
+    RUN_TEST(test_good_reception_is_logged_at_info_with_id_from_snr_rssi_and_length);
+    RUN_TEST(test_log_switch_asks_the_device_for_its_log_stream);
     RUN_TEST(test_endpoint_parsing);
     exit(UNITY_END());
 }

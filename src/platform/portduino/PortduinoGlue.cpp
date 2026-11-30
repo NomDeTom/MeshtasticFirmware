@@ -1127,6 +1127,8 @@ bool loadConfig(const char *configPath)
             }
             if (yamlConfig["Lora"]["TransparentDevice"])
                 portduino_config.lora_transparent_device = yamlConfig["Lora"]["TransparentDevice"].as<std::string>("");
+            if (yamlConfig["Lora"]["TransparentRadioLogs"])
+                portduino_config.lora_transparent_radio_logs = yamlConfig["Lora"]["TransparentRadioLogs"].as<bool>(false);
             if (yamlConfig["Lora"]["SX126X_MAX_POWER"])
                 portduino_config.sx126x_max_power = yamlConfig["Lora"]["SX126X_MAX_POWER"].as<int>(22);
             if (yamlConfig["Lora"]["SX128X_MAX_POWER"])
