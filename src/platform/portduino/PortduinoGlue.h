@@ -199,6 +199,7 @@ extern struct portduino_config_struct {
     uint8_t device_id[16] = {0};
     std::string lora_spi_dev = "";
     std::string lora_transparent_device = ""; // Lora.TransparentDevice: serial path or host[:port]
+    bool lora_transparent_radio_logs = false; // Lora.TransparentRadioLogs: ask the device for its log stream
     std::string lora_usb_serial_num = "";
     int lora_spi_dev_int = 0;
     int lora_default_gpiochip = 0;
@@ -436,8 +437,11 @@ extern struct portduino_config_struct {
         // Lora
         out << YAML::Key << "Lora" << YAML::Value << YAML::BeginMap;
         out << YAML::Key << "Module" << YAML::Value << loraModules[lora_module];
-        if (lora_module == use_transparent)
+        if (lora_module == use_transparent) {
             out << YAML::Key << "TransparentDevice" << YAML::Value << lora_transparent_device;
+            if (lora_transparent_radio_logs)
+                out << YAML::Key << "TransparentRadioLogs" << YAML::Value << true;
+        }
 
         for (const auto *lora_pin : all_pins) {
             if (lora_pin->config_section == "Lora" && lora_pin->enabled) {
