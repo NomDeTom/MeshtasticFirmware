@@ -10,6 +10,7 @@
 #include "Throttle.h"
 #include "UptimeClock.h"
 #include "airtime.h"
+#include "platform/portduino/PortduinoGlue.h"
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -32,6 +33,26 @@ bool firmwareSupportsTransparentMode(const char *version)
         if (v[i] != MIN_FIRMWARE[i])
             return v[i] > MIN_FIRMWARE[i];
     return true;
+}
+
+const char *logLevelName(meshtastic_LogRecord_Level level)
+{
+    switch (level) {
+    case meshtastic_LogRecord_Level_TRACE:
+        return "TRACE";
+    case meshtastic_LogRecord_Level_DEBUG:
+        return "DEBUG";
+    case meshtastic_LogRecord_Level_INFO:
+        return "INFO";
+    case meshtastic_LogRecord_Level_WARNING:
+        return "WARN";
+    case meshtastic_LogRecord_Level_ERROR:
+        return "ERROR";
+    case meshtastic_LogRecord_Level_CRITICAL:
+        return "CRIT";
+    default:
+        return "UNSET";
+    }
 }
 
 /// The first setting that puts the two configs on different air, or nullptr if they agree.
@@ -238,6 +259,7 @@ void TransparentRadio::beginHandshake()
     deviceFirmwareTooOld = false;
     deviceLocked = false;
     haveDeviceLora = false;
+    haveDeviceSecurity = false;
     verifyRequestId = 0;
     deviceQueueFree = -1;
     setState(State::Configuring);
@@ -362,7 +384,13 @@ void TransparentRadio::handleFromRadio()
         if (fromRadio.config.which_payload_variant == meshtastic_Config_lora_tag) {
             deviceLora = fromRadio.config.payload_variant.lora;
             haveDeviceLora = true;
+        } else if (fromRadio.config.which_payload_variant == meshtastic_Config_security_tag) {
+            deviceSecurity = fromRadio.config.payload_variant.security;
+            haveDeviceSecurity = true;
         }
+        break;
+    case meshtastic_FromRadio_log_record_tag:
+        LOG_INFO("Radio log: %s %s", logLevelName(fromRadio.log_record.level), fromRadio.log_record.message);
         break;
     case meshtastic_FromRadio_config_complete_id_tag:
         if (state == State::Configuring && fromRadio.config_complete_id == SPECIAL_NONCE_ONLY_CONFIG)
@@ -370,6 +398,7 @@ void TransparentRadio::handleFromRadio()
         else if (revalidating && fromRadio.config_complete_id == SPECIAL_NONCE_ONLY_CONFIG) {
             revalidating = false; // the same device: check again after the interval
             setState(State::Ready);
+            syncRadioLogs();
         }
         break;
     case meshtastic_FromRadio_queueStatus_tag:
@@ -475,6 +504,7 @@ void TransparentRadio::pushConfig()
     if (state != State::Pushing && deviceLora.transparent_mode && !firstRfDifference(want, deviceLora, true)) {
         setState(State::Ready);
         LOG_INFO("Transparent radio: %s ready", link->describe().c_str());
+        syncRadioLogs();
         return;
     }
 
@@ -491,6 +521,30 @@ void TransparentRadio::pushConfig()
     get.get_config_request = meshtastic_AdminMessage_ConfigType_LORA_CONFIG;
     setState(State::Pushing);
     sendAdmin(get, true, &verifyRequestId);
+}
+
+/// Ask the device to send its LOG_ lines over the API, or stop if the switch is off.
+/// The config dump carries the device's security config, so the one field is changed in place and
+/// its admin keys and identity survive; a matching value writes nothing, sparing the device's flash.
+void TransparentRadio::syncRadioLogs()
+{
+    const bool want = portduino_config.lora_transparent_radio_logs;
+    if (!haveDeviceSecurity) {
+        if (want)
+            LOG_WARN("Transparent radio: %s sent no security config, so its log stream stays off", link->describe().c_str());
+        return;
+    }
+    if (deviceSecurity.debug_log_api_enabled == want)
+        return;
+    meshtastic_AdminMessage set = meshtastic_AdminMessage_init_zero;
+    set.which_payload_variant = meshtastic_AdminMessage_set_config_tag;
+    set.set_config.which_payload_variant = meshtastic_Config_security_tag;
+    set.set_config.payload_variant.security = deviceSecurity;
+    set.set_config.payload_variant.security.debug_log_api_enabled = want;
+    if (sendAdmin(set, false)) {
+        deviceSecurity.debug_log_api_enabled = want;
+        LOG_INFO("Transparent radio: %s log stream %s", link->describe().c_str(), want ? "enabled" : "disabled");
+    }
 }
 
 void TransparentRadio::handleAdminReply(const meshtastic_MeshPacket &p)
@@ -524,6 +578,7 @@ void TransparentRadio::handleAdminReply(const meshtastic_MeshPacket &p)
     }
     setState(State::Ready);
     LOG_INFO("Transparent radio: %s ready", link->describe().c_str());
+    syncRadioLogs();
 }
 
 bool TransparentRadio::sendAdmin(const meshtastic_AdminMessage &msg, bool wantResponse, PacketId *idOut)
@@ -601,6 +656,8 @@ void TransparentRadio::deliverReceived(const meshtastic_MeshPacket &p)
     rxGood++;
     if (airTime)
         airTime->logAirtime(RX_LOG, RadioInterface::getPacketTime(mp, true));
+    LOG_INFO("Lora RX: id=0x%08x fr=0x%08x to=0x%08x len=%u rxSNR=%g rxRSSI=%i", mp->id, mp->from, mp->to,
+             (unsigned)(mp->encrypted.size + MESHTASTIC_HEADER_LENGTH), mp->rx_snr, mp->rx_rssi);
     printPacket("Lora RX", mp);
     deliverToReceiver(mp);
 }

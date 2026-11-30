@@ -75,6 +75,7 @@ class TransparentRadio : public RadioInterface, protected concurrency::OSThread
     void handleAdminReply(const meshtastic_MeshPacket &p);
     void notifyRefusal(const char *difference);
     void pushConfig();
+    void syncRadioLogs();
     meshtastic_Config_LoRaConfig desiredLoraConfig() const;
     bool sendAdmin(const meshtastic_AdminMessage &msg, bool wantResponse, PacketId *idOut = nullptr);
     bool sendHeartbeat();
@@ -108,6 +109,8 @@ class TransparentRadio : public RadioInterface, protected concurrency::OSThread
     bool deviceLocked = false;
     bool haveDeviceLora = false;
     meshtastic_Config_LoRaConfig deviceLora = meshtastic_Config_LoRaConfig_init_zero;
+    bool haveDeviceSecurity = false;
+    meshtastic_Config_SecurityConfig deviceSecurity = meshtastic_Config_SecurityConfig_init_zero;
     meshtastic_Config_LoRaConfig pushedLora = meshtastic_Config_LoRaConfig_init_zero;
     PacketId verifyRequestId = 0;
     bool refusalNotified = false; // one client notification per config change, not one per timed retry
