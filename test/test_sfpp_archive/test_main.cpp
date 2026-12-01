@@ -36,6 +36,7 @@
 #include "support/MockMeshService.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <dirent.h>
@@ -2264,6 +2265,57 @@ void test_row_cap_is_off_by_default()
     TEST_ASSERT_EQUAL_UINT32(5, sfppHarness(*testSfpp).store().countCanonObjects(root.data(), root.size()));
 }
 
+// A short stored message_hash is not copied past its blob; the corrupt row is not a cap candidate.
+void test_row_cap_skips_a_short_stored_hash()
+{
+    constexpr uint32_t EPOCH = 1800000000;
+    setTestClock(RTCQualityNTP, EPOCH, 5000);
+    recreateModule();
+    setRowCap(2);
+    for (uint32_t i = 0; i < 3; i++)
+        ingestAtAge(TEXT_ID + i, "short stored hash", 5000 - i * 500);
+
+    sqlite3 *db = nullptr;
+    TEST_ASSERT_EQUAL_INT(SQLITE_OK, sqlite3_open(dbFile().c_str(), &db));
+    sqlite3_stmt *stmt = nullptr;
+    TEST_ASSERT_EQUAL_INT(
+        SQLITE_OK, sqlite3_prepare_v2(db, "update channel_messages set message_hash=? where packet_id=?;", -1, &stmt, nullptr));
+    const uint8_t shortHash[4] = {0x11, 0x22, 0x33, 0x44};
+    sqlite3_bind_blob(stmt, 1, shortHash, sizeof(shortHash), SQLITE_STATIC);
+    sqlite3_bind_int64(stmt, 2, TEXT_ID);
+    TEST_ASSERT_EQUAL_INT(SQLITE_DONE, sqlite3_step(stmt));
+    sqlite3_finalize(stmt);
+    sqlite3_close(db);
+
+    std::vector<uint8_t> root = mappingRoot();
+    sfppHarness(*testSfpp).store().enforceRowCap(root.data(), root.size());
+
+    StoredRow row;
+    TEST_ASSERT_TRUE(readStoredRow(TEXT_ID, row));
+    TEST_ASSERT_TRUE(readStoredRow(TEXT_ID + 1, row));
+}
+
+// A locked database at open waits for the busy timeout instead of disabling SF++ at once.
+void test_locked_database_at_open_waits_for_the_busy_timeout()
+{
+    sqlite3 *lock = nullptr;
+    TEST_ASSERT_EQUAL_INT(SQLITE_OK, sqlite3_open(dbFile().c_str(), &lock));
+    TEST_ASSERT_EQUAL_INT(
+        SQLITE_OK, sqlite3_exec(lock, "BEGIN EXCLUSIVE; CREATE TABLE IF NOT EXISTS lock_probe(x);", nullptr, nullptr, nullptr));
+
+    const auto start = std::chrono::steady_clock::now();
+    delete testSfpp;
+    testSfpp = new TestSfppModule();
+    const int64_t elapsedMs =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+
+    TEST_ASSERT_EQUAL_INT(SQLITE_OK, sqlite3_exec(lock, "ROLLBACK;", nullptr, nullptr, nullptr));
+    sqlite3_close(lock);
+
+    TEST_ASSERT_FALSE(sfppHarness(*testSfpp).store().usable());
+    TEST_ASSERT_GREATER_OR_EQUAL_INT32(1500, (int32_t)elapsedMs);
+}
+
 // An evicted row still contributes to the window summary, so a peer sees the set as matched.
 void test_evicted_hash_is_counted_matched_in_the_summary()
 {
@@ -2824,6 +2876,8 @@ void setup()
     RUN_TEST(test_store_row_age_margin_and_estimate_for_each_basis);
     RUN_TEST(test_row_cap_evicts_the_oldest_rows);
     RUN_TEST(test_row_cap_is_off_by_default);
+    RUN_TEST(test_locked_database_at_open_waits_for_the_busy_timeout);
+    RUN_TEST(test_row_cap_skips_a_short_stored_hash);
     RUN_TEST(test_evicted_hash_is_counted_matched_in_the_summary);
     RUN_TEST(test_settled_entries_are_not_capped_at_a_hundred_and_twenty_eight);
     RUN_TEST(test_only_settled_entries_made_with_good_time_survive_a_restart);
