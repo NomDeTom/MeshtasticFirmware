@@ -745,7 +745,7 @@ template <typename T> int16_t SX126xInterface<T>::scanChannelForTx(const Channel
     if (res == RADIOLIB_ERR_NONE)
         res = lora.clearIrqFlags(RADIOLIB_SX126X_IRQ_ALL);
     // As RadioLib's setCad(): a default detection peak is SF + 13, and the timeout counts 15.625 us steps
-    const uint32_t timeoutRaw = (uint32_t)((float)cfg.cad.timeout / 15.625f);
+    const uint32_t timeoutRaw = (uint32_t)((float)cfg.cad.rxTimeout / 15.625f);
     const uint8_t cadParams[7] = {
         cfg.cad.symNum,
         cfg.cad.detPeak != RADIOLIB_SX126X_CAD_PARAM_DEFAULT ? cfg.cad.detPeak : (uint8_t)(sf + 13),
