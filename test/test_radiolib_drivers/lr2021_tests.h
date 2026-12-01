@@ -22,7 +22,7 @@ struct HasDcdcWorkaround<T, std::void_t<decltype(std::declval<T &>().setRegulato
 // setFrequency(freqMHz) fails with INVALID_FREQUENCY. The log starts after it.
 static void lr2021Tune(RecordingHal &hal, LR2021 &radio)
 {
-    (void)radio.setFrequency(915.0);
+    (void)radio.setFrequency(915000000);
     hal.transactions.clear();
 }
 
@@ -82,7 +82,7 @@ static void test_lr2021_dcdc_freq_lf_write_sends_one_word()
 static void test_lr2021_setFrequency_sends_hertz()
 {
     LR2021_RADIO(hal);
-    TEST_ASSERT_EQUAL_INT16(RADIOLIB_ERR_NONE, radio.setFrequency(915.0));
+    TEST_ASSERT_EQUAL_INT16(RADIOLIB_ERR_NONE, radio.setFrequency(915000000));
     const auto *t = hal.first(op16(RADIOLIB_LR2021_CMD_SET_RF_FREQUENCY));
     TEST_ASSERT_NOT_NULL(t);
     TEST_ASSERT_EQUAL_UINT32(6, t->size());
@@ -94,7 +94,7 @@ static void test_lr2021_lora_modulation_setters_send_modulation_params()
 {
     LR2021_RADIO(hal);
     TEST_ASSERT_EQUAL_INT16(RADIOLIB_ERR_NONE, radio.setSpreadingFactor(9));
-    TEST_ASSERT_EQUAL_INT16(RADIOLIB_ERR_NONE, radio.setBandwidth(250.0));
+    TEST_ASSERT_EQUAL_INT16(RADIOLIB_ERR_NONE, radio.setBandwidth(250000));
     TEST_ASSERT_EQUAL_INT16(RADIOLIB_ERR_NONE, radio.setCodingRate(5, true));
     TEST_ASSERT_EQUAL_UINT32(3, hal.count(op16(RADIOLIB_LR2021_CMD_SET_LORA_MODULATION_PARAMS)));
 }

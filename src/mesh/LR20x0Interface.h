@@ -71,6 +71,15 @@ template <class T> class LR20x0Interface : public RadioLibInterface
      */
     virtual void configHardwareForSend() override;
 
+    /** Log the crystal temperature, which drifts with TX self-heating */
+    void logTemperature(const char *when);
+
+    /** Apply the LoRaConfig bench selector to RadioLib's crystal temperature compensation */
+    void applyTempCompensation();
+
+    int32_t runOnce() override;
+    meshtastic_MeshPacket *handleTransmitInterrupt() override;
+
     /**
      * Add SNR data to received messages
      */
@@ -96,6 +105,8 @@ template <class T> class LR20x0Interface : public RadioLibInterface
     // the other part sharing that band, so one mesh keeps one CW slot.
     uint8_t getCadSymbolCountSubGhz() const override { return 4; }
     uint8_t getCadSymbolCountWideLora() const override { return 8; }
+
+    uint32_t lastTempLogMs = 0;
 
     /** Empty the TX FIFO of anything an earlier TX left behind, then hand the packet to RadioLib */
     int16_t launchTransmit(size_t numbytes) override;

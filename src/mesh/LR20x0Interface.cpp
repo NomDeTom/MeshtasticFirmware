@@ -72,6 +72,29 @@ static const Module::RfSwitchMode_t lr20x0_rfswitch_table[] = {
 // Last programmed carrier; LF/HF hops use full begin() (live setOutputPower returns -706).
 static float lr20x0LastFreqMHz = 0;
 
+static ConfigLoRa_t lr20x0LoraConfig(float freqMHz, float bandwidthKHz, uint8_t sf, uint8_t cr, uint8_t syncWord, int8_t power,
+                                     uint16_t preambleLength)
+{
+    ConfigLoRa_t cfg;
+    cfg.frequency = radiolibFreqHz(freqMHz);
+    cfg.bandwidth = radiolibBandwidthHz(bandwidthKHz);
+    cfg.spreadingFactor = sf;
+    cfg.codingRate = cr;
+    cfg.syncWord = syncWord;
+    cfg.power = power;
+    cfg.preambleLength = preambleLength;
+    return cfg;
+}
+
+// Bench selector for the LR2021 crystal temperature compensation. The host pushes both MQTT
+// booleans, so the Pi can be A/B tested without a new LoRaConfig tag; both are inert on the bench.
+static uint8_t lr20x0TempCompMode()
+{
+    if (!config.lora.config_ok_to_mqtt)
+        return RADIOLIB_LR2021_TEMP_COMP_DISABLED;
+    return config.lora.ignore_mqtt ? RADIOLIB_LR2021_TEMP_COMP_RELATIVE : RADIOLIB_LR2021_TEMP_COMP_ABSOLUTE;
+}
+
 // Unlike SX126x/LR11x0 (on/off bool), the LR2021 RX gain boost is a 0-7 level (0 = disabled, 7 = max boost).
 // Map the historical on/off sx126x_rx_boosted_gain flag to max boost when enabled.
 #ifndef LR2021_RX_GAIN_BOOST_LEVEL
@@ -167,20 +190,22 @@ template <typename T> bool LR20x0Interface<T>::init()
     // Allow extra time for TCXO to stabilize after power-on
     delay(10);
 
-    int res = lora.begin(getFreq(), bw, sf, cr, syncWord, power, preambleLength, tcxoVoltage);
+    lora.tcxoVoltage = radiolibTcxoVoltage(tcxoVoltage);
+    int res = lora.begin(lr20x0LoraConfig(getFreq(), bw, sf, cr, syncWord, power, preambleLength));
 
     // Retry if we get SPI command failed - some units need extra TCXO stabilization time
     if (res == RADIOLIB_ERR_SPI_CMD_FAILED) {
         LOG_WARN("LR20x0 init failed with %d (SPI_CMD_FAILED), retry after delay", res);
         delay(100);
-        res = lora.begin(getFreq(), bw, sf, cr, syncWord, power, preambleLength, tcxoVoltage);
+        res = lora.begin(lr20x0LoraConfig(getFreq(), bw, sf, cr, syncWord, power, preambleLength));
     }
 
     // If init failed for any reason other than chip not found, retry without TCXO (XTAL mode)
     if (TCXO_OPTIONAL_ENABLED && res != RADIOLIB_ERR_NONE && res != RADIOLIB_ERR_CHIP_NOT_FOUND && tcxoVoltage > 0) {
         LOG_WARN("LR20x0 init failed with TCXO Vref %f V (err %d), retry without TCXO", tcxoVoltage, res);
         tcxoVoltage = 0;
-        res = lora.begin(getFreq(), bw, sf, cr, syncWord, power, preambleLength, tcxoVoltage);
+        lora.tcxoVoltage = radiolibTcxoVoltage(tcxoVoltage);
+        res = lora.begin(lr20x0LoraConfig(getFreq(), bw, sf, cr, syncWord, power, preambleLength));
         if (res == RADIOLIB_ERR_NONE)
             LOG_INFO("LR20x0 init success without TCXO (XTAL mode)");
     }
@@ -214,6 +239,9 @@ template <typename T> bool LR20x0Interface<T>::init()
     // packet type and modulation params. reconfigure() reapplies it after its own modulation changes.
     if (res == RADIOLIB_ERR_NONE)
         applyDcdcWorkaround();
+
+    if (res == RADIOLIB_ERR_NONE)
+        applyTempCompensation();
 
     applyCustomLfPaTable(getFreq());
 
@@ -316,7 +344,7 @@ template <typename T> bool LR20x0Interface<T>::reconfigure()
         standbySuccess = false;
 
     if (standbyErr == RADIOLIB_ERR_NONE) {
-        int err = lora.setFrequency(freq);
+        int err = lora.setFrequency(radiolibFreqHz(freq));
         if (err != RADIOLIB_ERR_NONE) {
             LOG_ERROR("LR20x0 setFrequency %.3f MHz %s%d", freq, radioLibErr, err);
             RECORD_CRITICALERROR(meshtastic_CriticalErrorCode_INVALID_RADIO_SETTING);
@@ -330,7 +358,7 @@ template <typename T> bool LR20x0Interface<T>::reconfigure()
             standbySuccess = false;
         }
 
-        err = lora.setBandwidth(bw);
+        err = lora.setBandwidth(radiolibBandwidthHz(bw));
         if (err != RADIOLIB_ERR_NONE) {
             LOG_ERROR("LR20x0 setBandwidth(%.1f) %s%d", bw, radioLibErr, err);
             RECORD_CRITICALERROR(meshtastic_CriticalErrorCode_INVALID_RADIO_SETTING);
@@ -391,6 +419,9 @@ template <typename T> bool LR20x0Interface<T>::reconfigure()
     if (standbySuccess)
         applyDcdcWorkaround();
 
+    if (standbySuccess)
+        applyTempCompensation();
+
     startReceive();
     lr20x0LastFreqMHz = freq;
     return reconfigureSuccess;
@@ -432,16 +463,18 @@ template <typename T> bool LR20x0Interface<T>::fullBegin(float freq)
         delay(10); // same TCXO settle window as init()
 
         rxArmedContinuous = false; // begin() resets the chip
-        int res = lora.begin(freq, bw, sf, cr, syncWord, power, preambleLength, tcxoVoltage);
+        lora.tcxoVoltage = radiolibTcxoVoltage(tcxoVoltage);
+        int res = lora.begin(lr20x0LoraConfig(freq, bw, sf, cr, syncWord, power, preambleLength));
         if (res == RADIOLIB_ERR_SPI_CMD_FAILED) {
             LOG_WARN("LR20x0 band-hop begin SPI_CMD_FAILED, retrying");
             delay(100);
-            res = lora.begin(freq, bw, sf, cr, syncWord, power, preambleLength, tcxoVoltage);
+            res = lora.begin(lr20x0LoraConfig(freq, bw, sf, cr, syncWord, power, preambleLength));
         }
         if (TCXO_OPTIONAL_ENABLED && res != RADIOLIB_ERR_NONE && res != RADIOLIB_ERR_CHIP_NOT_FOUND && tcxoVoltage > 0) {
             LOG_WARN("LR20x0 band-hop begin TCXO failed (%s%d), retry without TCXO", radioLibErr, res);
             tcxoVoltage = 0;
-            res = lora.begin(freq, bw, sf, cr, syncWord, power, preambleLength, tcxoVoltage);
+            lora.tcxoVoltage = radiolibTcxoVoltage(tcxoVoltage);
+            res = lora.begin(lr20x0LoraConfig(freq, bw, sf, cr, syncWord, power, preambleLength));
         }
         if (res != RADIOLIB_ERR_NONE) {
             LOG_ERROR("LR20x0 band-hop begin %s%d", radioLibErr, res);
@@ -459,6 +492,8 @@ template <typename T> bool LR20x0Interface<T>::fullBegin(float freq)
             RECORD_CRITICALERROR(meshtastic_CriticalErrorCode_INVALID_RADIO_SETTING);
             return false;
         }
+
+        applyTempCompensation();
 
 #ifdef LR2021_DIO_AS_RF_SWITCH
         lora.setRfSwitchTable(lr20x0_rfswitch_dio_pins, lr20x0_rfswitch_table);
@@ -605,6 +640,48 @@ template <typename T> void LR20x0Interface<T>::setStandby()
     assert(err == RADIOLIB_ERR_NONE);
 }
 
+template <typename T> void LR20x0Interface<T>::logTemperature(const char *when)
+{
+    const float temp = lora.getTemperature(RADIOLIB_LR2021_TEMP_SOURCE_XOSC);
+    LOG_DEBUG("LR2021 temp: %.2f C (%s)", temp, when);
+}
+
+template <typename T> void LR20x0Interface<T>::applyTempCompensation()
+{
+    if (lora.tcxoVoltage != RadioLibTCXOVoltage_t::VoltageNone) {
+        LOG_DEBUG("LR2021 temp compensation skipped: TCXO fitted");
+        return;
+    }
+    const uint8_t mode = lr20x0TempCompMode();
+    const char *name = mode == RADIOLIB_LR2021_TEMP_COMP_RELATIVE   ? "relative"
+                       : mode == RADIOLIB_LR2021_TEMP_COMP_ABSOLUTE ? "absolute"
+                                                                    : "off";
+    const int16_t err = lora.setTempCompensationInternal(mode);
+    if (err == RADIOLIB_ERR_NONE)
+        LOG_DEBUG("LR2021 temp compensation %s", name);
+    else
+        LOG_WARN("LR2021 temp compensation %s failed %s%d", name, radioLibErr, err);
+}
+
+template <typename T> int32_t LR20x0Interface<T>::runOnce()
+{
+    const uint32_t now = millis();
+    if (lastTempLogMs == 0)
+        lastTempLogMs = now;
+    else if (now - lastTempLogMs >= 60000) {
+        RadioSequence seq(this);
+        logTemperature("periodic");
+        lastTempLogMs = now;
+    }
+    return RadioLibInterface::runOnce();
+}
+
+template <typename T> meshtastic_MeshPacket *LR20x0Interface<T>::handleTransmitInterrupt()
+{
+    logTemperature("after TX");
+    return RadioLibInterface::handleTransmitInterrupt();
+}
+
 /**
  * Add SNR data to received messages
  */
@@ -614,14 +691,15 @@ template <typename T> void LR20x0Interface<T>::addReceiveMetadata(meshtastic_Mes
     mp->rx_snr = lora.getSNR();
     mp->rx_rssi = lround(lora.getRSSI());
     mp->has_rx_rssi = true; // rx_rssi has explicit presence - a genuine reading must be marked present to survive encoding
-    // LOG_DEBUG("Corrected frequency offset: %f", lora.getFrequencyError()); // not implemented for LR20x0, but noop for LR11x0
-    // too(!)
+    LOG_DEBUG("RX freq err: id=0x%08x fr=0x%08x ferr=%d snr=%.2f rssi=%d len=%u", mp->id, mp->from, (int)lora.getFrequencyError(),
+              lora.getSNR(), (int)lround(lora.getRSSI()), (unsigned)lora.getPacketLength());
 }
 
 /** We override to turn on transmitter power as needed.
  */
 template <typename T> void LR20x0Interface<T>::configHardwareForSend()
 {
+    logTemperature("before TX");
     rxArmedContinuous = false; // the transmission takes the chip out of RX
 #ifdef MESHTASTIC_RX_READOUT_TASK
     rearmState = REARM_NONE; // only this TX's TX_DONE may re-arm, never a stale one from a TX the poll completed
@@ -908,7 +986,7 @@ template <typename T> bool LR20x0Interface<T>::resetAGC()
 
     // 4. Re-calibrate image rejection for actual operating frequency
     //    Calibrate(0x3F) defaults to 902-928 MHz which is wrong for other regions.
-    lora.calibrateImageRejection(getFreq() - 4.0f, getFreq() + 4.0f);
+    lora.calibrateImageRejection(radiolibFreqHz(getFreq() - 4.0f), radiolibFreqHz(getFreq() + 4.0f));
 
     // 5. Re-apply RX boosted gain mode
     lora.setRxBoostedGainMode(config.lora.sx126x_rx_boosted_gain ? LR2021_RX_GAIN_BOOST_LEVEL : 0);

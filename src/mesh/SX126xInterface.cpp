@@ -133,10 +133,20 @@ template <typename T> bool SX126xInterface<T>::reinitChip()
     // FIXME: May want to set depending on a definition, currently all SX126x variant files use the DC-DC regulator option
     bool useRegulatorLDO = false; // Seems to depend on the connection to pin 9/DCC_SW - if an inductor DCDC?
 
-    int res = lora.begin(getFreq(), bw, sf, cr, syncWord, power, preambleLength, tcxoVoltage, useRegulatorLDO);
-    // RadioLib >= 7.5.0 retries on the XTAL inside begin() when the TCXO will not start, and zeroes its own Vref;
+    lora.useRegulatorLDO = useRegulatorLDO;
+    lora.tcxoVoltage = radiolibTcxoVoltage(tcxoVoltage);
+    ConfigLoRa_t cfg;
+    cfg.frequency = radiolibFreqHz(getFreq());
+    cfg.bandwidth = radiolibBandwidthHz(bw);
+    cfg.spreadingFactor = sf;
+    cfg.codingRate = cr;
+    cfg.syncWord = syncWord;
+    cfg.power = power;
+    cfg.preambleLength = preambleLength;
+    int res = lora.begin(cfg);
+    // RadioLib retries on the XTAL inside begin() when the TCXO will not start, and zeroes its own Vref;
     // follow it so logs and later begin() calls reflect the oscillator actually in use.
-    if (res == RADIOLIB_ERR_NONE && lora.tcxoVoltage == 0)
+    if (res == RADIOLIB_ERR_NONE && lora.tcxoVoltage == RadioLibTCXOVoltage_t::VoltageNone)
         tcxoVoltage = 0;
 
     // Chip answered but would not start on the TCXO: retry on the XTAL. CHIP_NOT_FOUND is a
@@ -151,7 +161,8 @@ template <typename T> bool SX126xInterface<T>::reinitChip()
     if (TCXO_OPTIONAL_ENABLED && res != RADIOLIB_ERR_NONE && res != RADIOLIB_ERR_CHIP_NOT_FOUND && tcxoVoltage > 0) {
         LOG_WARN("SX126x init failed with TCXO Vref %f V (err %d), retrying without TCXO", tcxoVoltage, res);
         tcxoVoltage = 0;
-        res = lora.begin(getFreq(), bw, sf, cr, syncWord, power, preambleLength, tcxoVoltage, useRegulatorLDO);
+        lora.tcxoVoltage = radiolibTcxoVoltage(tcxoVoltage);
+        res = lora.begin(cfg);
         if (res == RADIOLIB_ERR_NONE)
             LOG_INFO("SX126x init success without TCXO (XTAL mode)");
     }
@@ -272,7 +283,7 @@ template <typename T> int16_t SX126xInterface<T>::programModemParams()
         return err;
     }
 
-    err = lora.setBandwidth(bw);
+    err = lora.setBandwidth(radiolibBandwidthHz(bw));
     if (err != RADIOLIB_ERR_NONE) {
         LOG_ERROR("SX126X setBandwidth(%.1f) %s%d", bw, radioLibErr, err);
         return err;
@@ -302,7 +313,7 @@ template <typename T> int16_t SX126xInterface<T>::programModemParams()
         return err;
     }
 
-    err = lora.setFrequency(getFreq());
+    err = lora.setFrequency(radiolibFreqHz(getFreq()));
     if (err != RADIOLIB_ERR_NONE) {
         LOG_ERROR("SX126X setFrequency(%.3f) %s%d", getFreq(), radioLibErr, err);
         return err;
@@ -492,7 +503,8 @@ template <typename T> void SX126xInterface<T>::addReceiveMetadata(meshtastic_Mes
     mp->rx_rssi -= loraFEMInterface.getRxLnaGainDb();
 #endif
     mp->has_rx_rssi = true; // rx_rssi has explicit presence - a genuine reading must be marked present to survive encoding
-    LOG_TRACE("Corrected frequency offset: %f", lora.getFrequencyError());
+    LOG_DEBUG("RX freq err: id=0x%08x fr=0x%08x ferr=%d snr=%.2f rssi=%d len=%u", mp->id, mp->from, (int)lora.getFrequencyError(),
+              lora.getSNR(), (int)lround(lora.getRSSI()), (unsigned)lora.getPacketLength());
 }
 
 /** We override to turn on transmitter power as needed.
@@ -1059,7 +1071,7 @@ template <typename T> bool SX126xInterface<T>::resetAGC()
 
     // 5. Re-calibrate image rejection for actual operating frequency
     //    Calibrate(0x7F) defaults to 902-928 MHz which is wrong for other regions.
-    lora.calibrateImage(getFreq());
+    lora.calibrateImage(radiolibFreqHz(getFreq()));
     // 6. CalibrateImage keeps working internally after it returns, and BUSY does not
     //    stay asserted for it; a register write in that window fails write-verify
     //    (RADIOLIB_ERR_SPI_WRITE_FAILED) and stalls the chip.
