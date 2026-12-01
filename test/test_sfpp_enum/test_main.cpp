@@ -413,7 +413,13 @@ bool deleteBucket(const std::string &dir, uint32_t bucket)
     return execBound(dir, "delete from channel_messages where bucket=?;", bucket);
 }
 
-// The content bucket the store filed a packet under, or -1 when it is not stored.
+// Tags a stored row with a content bucket; ingest no longer writes the legacy column.
+bool setStoredBucket(const std::string &dir, PacketId id, uint32_t bucket)
+{
+    return execBound(dir, "update channel_messages set bucket=? where packet_id=?;", bucket, id);
+}
+
+// The content bucket the test tagged a stored packet with, or -1 when it is not stored.
 int64_t storedBucket(const std::string &dir, PacketId id)
 {
     sqlite3 *db = nullptr;
@@ -585,8 +591,7 @@ struct IngestedText {
 std::vector<IngestedText> ingested; // the authority's texts in insertion order
 PacketId nextTextId = BASE_ID;
 
-// The authority ingests `count` texts, each with a packet ID chosen so it lands in `bucket`, and the
-// stored row's bucket column is checked rather than assumed.
+// The authority ingests `count` texts, each tagged with `bucket` as the test's partition tag.
 void ingestIntoBucket(uint32_t bucket, uint32_t count)
 {
     for (uint32_t i = 0; i < count; i++) {
@@ -596,6 +601,7 @@ void ingestIntoBucket(uint32_t bucket, uint32_t count)
         t.bucket = bucket;
         nextTextId = t.id + 1;
         ingestText(authority, SENDER_NODE, t.id, t.text);
+        TEST_ASSERT_TRUE(setStoredBucket(dirA, t.id, bucket));
         TEST_ASSERT_EQUAL_INT64((int64_t)bucket, storedBucket(dirA, t.id));
         ingested.push_back(t);
     }
@@ -782,7 +788,8 @@ struct BucketView {
     uint64_t checksum = 0;
 };
 
-// One content bucket's count and XOR checksum; a negative bucket reads the whole store.
+// One content bucket's count and XOR checksum, bucketed by the stored hash; a negative bucket reads
+// the whole store. The legacy bucket column is not written on ingest or recovery.
 BucketView readBucket(const std::string &dir, int64_t bucket)
 {
     BucketView view;
@@ -790,12 +797,14 @@ BucketView readBucket(const std::string &dir, int64_t bucket)
     if (!openDb(dir, &db))
         return view;
     sqlite3_stmt *stmt = nullptr;
-    const char *sql = bucket < 0 ? "select short_id, checksum from channel_messages where short_id is not null;"
-                                 : "select short_id, checksum from channel_messages where bucket=? and short_id is not null;";
-    if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) == SQLITE_OK) {
-        if (bucket >= 0)
-            sqlite3_bind_int64(stmt, 1, (sqlite3_int64)bucket);
+    if (sqlite3_prepare_v2(db, "select short_id, checksum, message_hash from channel_messages where short_id is not null;", -1,
+                           &stmt, nullptr) == SQLITE_OK) {
         while (sqlite3_step(stmt) == SQLITE_ROW) {
+            if (bucket >= 0) {
+                const uint8_t *hash = (const uint8_t *)sqlite3_column_blob(stmt, 2);
+                if (hash == nullptr || sqlite3_column_bytes(stmt, 2) <= 0 || hash[0] != (uint8_t)bucket)
+                    continue;
+            }
             view.count++;
             view.checksum ^= (uint64_t)sqlite3_column_int64(stmt, 1);
         }

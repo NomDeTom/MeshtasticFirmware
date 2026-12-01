@@ -78,7 +78,7 @@ class SfppStore
         RowTime time;
     };
 
-    // One canonical object read back for serving, keyed by its bucket short ID.
+    // One canonical object read back for serving, keyed by its short ID.
     struct ObjectRow {
         uint32_t to;
         uint32_t from;
@@ -118,9 +118,6 @@ class SfppStore
     // Drop the oldest rows past the configured cap and remember them as settled.
     bool enforceRowCap(const uint8_t *root_hash, size_t root_hash_len);
 
-    bool buildBucketSummary(const uint8_t *root_hash, size_t root_hash_len, uint32_t bucket, sfppsr::BucketSummary &out);
-    bool collectBucketIds(const uint8_t *root_hash, size_t root_hash_len, uint32_t bucket, std::vector<pinsketch::Element> &out);
-
     // includeMatched controls whether a settled alias of a held message is advertised. It is
     // always counted as known when comparing, but this archive no longer holds its ciphertext.
     bool buildWindowSummary(const uint8_t *root_hash, size_t root_hash_len, uint32_t capacity, uint32_t windowS, uint32_t marginS,
@@ -156,20 +153,17 @@ class SfppStore
     bool isInDB(const uint8_t *, size_t);
     bool lookUpFullRootHash(uint8_t *partial_root_hash, size_t partial_root_hash_len, uint8_t *full_root_hash);
     bool insertCanonObject(uint32_t to, uint32_t from, uint32_t packetId, const uint8_t *cipher, size_t cipherLen,
-                           const uint8_t *hash, const RowTime &time, const uint8_t *root_hash, uint32_t bucket,
-                           ChannelIndex channel, bool senderCopy = false, uint8_t authClass = AuthUnsigned,
-                           uint8_t authState = AuthStateActive, bool *becameDeliverable = nullptr);
+                           const uint8_t *hash, const RowTime &time, const uint8_t *root_hash, ChannelIndex channel,
+                           bool senderCopy = false, uint8_t authClass = AuthUnsigned, uint8_t authState = AuthStateActive,
+                           bool *becameDeliverable = nullptr);
     // Stores a recovered object in the given state. becameDeliverable is set when a new active row
     // was written or a held/hole row was upgraded by a verified copy, so the caller can deliver it.
-    bool storeRecoveredObject(const sfppframe::Replay &replay, const uint8_t *root_hash, uint32_t bucket, uint8_t authClass,
-                              uint8_t authState, ChannelIndex channel, bool *becameDeliverable = nullptr);
+    bool storeRecoveredObject(const sfppframe::Replay &replay, const uint8_t *root_hash, uint8_t authClass, uint8_t authState,
+                              ChannelIndex channel, bool *becameDeliverable = nullptr);
 
-    ChannelHash getChannelHashFromRoot(uint8_t *_root_hash, size_t);
     void addRootToMappings(ChannelHash, uint8_t *);
 
     void deleteCanon(const uint8_t *message_hash);
-    bool bucketHoldsShortId(const uint8_t *root_hash, uint32_t bucket, pinsketch::Element id);
-    std::vector<ObjectRow> collectObjectsByShortId(const uint8_t *root_hash, uint32_t bucket, pinsketch::Element id);
 
   private:
     const SfppClock &clock_;
@@ -227,16 +221,12 @@ class SfppStore
     sqlite3_stmt *identityCanonStmt = nullptr;
     sqlite3_stmt *replaceCanonCopyStmt = nullptr;
     sqlite3_stmt *checkDupMessageHash = nullptr;
-    sqlite3_stmt *getHashFromRootStmt = nullptr;
     sqlite3_stmt *addRootToMappingsStmt = nullptr;
     sqlite3_stmt *getFullRootHashStmt = nullptr;
-    sqlite3_stmt *bucketSummaryStmt = nullptr;
-    sqlite3_stmt *bucketIdsStmt = nullptr;
     sqlite3_stmt *windowSummaryStmt = nullptr;
     sqlite3_stmt *windowIdsStmt = nullptr;
     sqlite3_stmt *countCanonObjectsStmt = nullptr;
     sqlite3_stmt *windowObjectByShortIdStmt = nullptr;
-    sqlite3_stmt *getObjectByShortIdStmt = nullptr;
     sqlite3_stmt *deleteCanonStmt = nullptr;
     sqlite3_stmt *unindexedObjectsStmt = nullptr;
     sqlite3_stmt *setObjectIndexStmt = nullptr;
