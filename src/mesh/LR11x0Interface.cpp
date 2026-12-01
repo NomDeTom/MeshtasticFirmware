@@ -757,7 +757,7 @@ template <typename T> bool LR11x0Interface<T>::isChannelActive()
                                        // PARAM_DEFAULT lands on 10 in RadioLib, which is SWSD003's CAD_DETECT_MIN
                                        .detMin = RADIOLIB_LR11X0_CAD_PARAM_DEFAULT,
                                        .exitMode = RADIOLIB_LR11X0_CAD_EXIT_MODE_RX,
-                                       .timeout = cadRxTimeoutUsec,
+                                       .rxTimeout = cadRxTimeoutUsec,
                                        .irqFlags = cadIrqFlags,
                                        .irqMask = cadIrqFlags}}; // ignored: startChannelScan() sends irqFlags twice
     int16_t result = trySetStandby();
@@ -833,7 +833,7 @@ template <typename T> bool LR11x0Interface<T>::sleep()
     (void)trySetStandby(); // Stop any pending operations - the chip is being put to sleep, a failure must not crash
 
     // turn off TCXO if it was powered
-    lora.setTCXO(0);
+    lora.setTCXO(RadioLibTCXOVoltage_t::VoltageNone);
 
     // put chipset into sleep mode. Interrupts are not necessarily detached here - disable() and NodeDB's
     // config-reload park both reach this with the ISR still attached - so the lock above is what keeps

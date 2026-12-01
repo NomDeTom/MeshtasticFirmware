@@ -122,7 +122,10 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
     static void isrTxLevel0(), isrLevel0Common(PendingISR code);
 
     ModemType_t modemType = RADIOLIB_MODEM_LORA;
-    DataRate_t getDataRate() const { return {.lora = {.spreadingFactor = sf, .bandwidth = bw, .codingRate = cr}}; }
+    DataRate_t getDataRate() const
+    {
+        return {.lora = {.spreadingFactor = sf, .bandwidth = radiolibBandwidthHz(bw), .codingRate = cr}};
+    }
     PacketConfig_t getPacketConfig() const
     {
         return {.lora = {.preambleLength = preambleLength,
@@ -434,9 +437,11 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
      */
     void startTransmitTimerRebroadcast(meshtastic_MeshPacket *p);
 
+  protected:
     /** Detach the sent packet and undo its pre-TX switch; the caller re-arms RX, then finishSentPacket(). */
     virtual meshtastic_MeshPacket *handleTransmitInterrupt();
 
+  private:
     /** A frame the readout task took out of the radio, and what addReceiveMetadata() would have read with it */
     struct CapturedRxInfo {
         int32_t rssi;

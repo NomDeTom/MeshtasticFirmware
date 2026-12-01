@@ -414,7 +414,7 @@ template <typename T> bool SX128xInterface<T>::isChannelActive()
                                        .detPeak = 0,
                                        .detMin = 0,
                                        .exitMode = 0,
-                                       .timeout = 0,
+                                       .rxTimeout = 0,
                                        .irqFlags = RADIOLIB_IRQ_CAD_DEFAULT_FLAGS,
                                        .irqMask = RADIOLIB_IRQ_CAD_DEFAULT_MASK}};
     int16_t result = trySetStandby();
