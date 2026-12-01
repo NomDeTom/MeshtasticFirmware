@@ -65,10 +65,6 @@ SfppPuller::Host StoreForwardPlusPlusModule::pullHost()
     host.notePeerDifference = [this](NodeNum peer, const uint8_t *root, uint32_t difference) {
         peerState_.noteDifference(peer, root, difference);
     };
-    host.promoteScratch = [this](const uint8_t *root, uint32_t bucket, std::vector<pinsketch::Element> &ids,
-                                 std::vector<SfppPuller::PromotedRow> *promoted) {
-        promoteScratchMatches(root, bucket, ids, promoted);
-    };
     host.holdsInWindow = [this](const uint8_t *root, pinsketch::Element id) { return holdsInWindow(root, id); };
     host.wakeSoon = [this]() { setIntervalFromNow(10); };
     host.notePeerLink = [this](NodeNum peer) { peerState_.noteLink(peer, ledger_); };
@@ -118,8 +114,6 @@ int32_t StoreForwardPlusPlusModule::runOnce()
     // Time retention runs first, then the optional row cap evicts the oldest survivors.
     store_.trimCanonByRetention(root_hash_bytes, SFPP_HASH_SIZE);
     store_.enforceRowCap(root_hash_bytes, SFPP_HASH_SIZE);
-    // evict old messages from scratch
-    store_.pruneScratchQueue();
 
     // The hole ledger is the only thing that sends a request; serving goes first.
     const uint32_t advertMs = (uint32_t)portduino_config.sfpp_enum_interval * 60 * 1000;
