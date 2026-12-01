@@ -416,11 +416,10 @@ template <typename T> bool LR20x0Interface<T>::reconfigure()
 
     // setSpreadingFactor/setBandwidth/setCodingRate each re-run setLoRaModulationParams(), which resets
     // the DCDC configure state, so reapply the workaround before we resume receiving.
-    if (standbySuccess)
+    if (standbySuccess) {
         applyDcdcWorkaround();
-
-    if (standbySuccess)
         applyTempCompensation();
+    }
 
     startReceive();
     lr20x0LastFreqMHz = freq;
