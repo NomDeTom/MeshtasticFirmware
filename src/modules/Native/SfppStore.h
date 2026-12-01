@@ -243,9 +243,7 @@ class SfppStore
     sqlite3_stmt *timeStateReadStmt = nullptr;
     sqlite3_stmt *timeStateWriteStmt = nullptr;
     sqlite3_stmt *restampChannelStmt = nullptr;
-    sqlite3_stmt *restampDirectStmt = nullptr;
     sqlite3_stmt *updateChannelTimeStmt = nullptr;
-    sqlite3_stmt *updateDirectTimeStmt = nullptr;
     sqlite3_stmt *canonTimeRowsStmt = nullptr;
     sqlite3_stmt *canonObjectRowsStmt = nullptr;
     sqlite3_stmt *canonStateByHashStmt = nullptr;
