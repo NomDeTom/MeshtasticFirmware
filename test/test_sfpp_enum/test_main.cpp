@@ -5226,6 +5226,21 @@ void test_busy_advert_is_queued()
     meshtastic_MeshPacket advert = runProviderOnce();
     TEST_ASSERT_TRUE(deliver(learner, LEARNER_NODE, advert));
     TEST_ASSERT_EQUAL_UINT(1, sfppHarness(*learner).queuedAdverts());
+
+    stepPuller(learner, LEARNER_NODE, 360 * 1000); // expire the pull; the queued advert is drained
+    TEST_ASSERT_EQUAL_UINT(0, sfppHarness(*learner).queuedAdverts());
+    TEST_ASSERT_EQUAL_UINT(1, sfppHarness(*learner).pullsInFlight());
+}
+
+// An overheard fill that empties a wanted set keeps the peer's difference as a listing hole.
+void test_overheard_completion_rechecks_summary()
+{
+    uint8_t root[SFPP_HASH_SIZE];
+    TEST_ASSERT_TRUE(readRoot(dirA, root));
+    SfppPuller &puller = sfppHarness(*provider).probe().puller();
+    puller.testStartItemPull(root, LEARNER_NODE, 0x1234);
+    puller.noteObjectStored(root, PROVIDER_NODE, 0x1234, true, 0);
+    TEST_ASSERT_NOT_NULL(sfppHarness(*provider).ledger().find(root, kListingHole));
 }
 
 // Adverts heard during a backoff neither send nor reset it.
@@ -8522,6 +8537,7 @@ void setup()
     RUN_TEST(test_ledger_launches_only_a_due_hole);
     RUN_TEST(test_backoff_survives_repeated_adverts);
     RUN_TEST(test_busy_advert_is_queued);
+    RUN_TEST(test_overheard_completion_rechecks_summary);
     RUN_TEST(test_resend_asks_only_the_missing_ids);
     RUN_TEST(test_hole_is_dropped_only_past_the_window);
     RUN_TEST(test_pull_retry_option_and_park_are_gone);

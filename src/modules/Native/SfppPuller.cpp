@@ -628,6 +628,18 @@ void SfppPuller::strikeObject(NodeNum peer, const uint8_t *root, pinsketch::Elem
         endPull((size_t)(pull - pulls_.data()), "poisoned");
 }
 
+#ifdef PIO_UNIT_TESTING
+void SfppPuller::testStartItemPull(const uint8_t *root, NodeNum peer, pinsketch::Element id)
+{
+    PullRequest pull;
+    memcpy(pull.root, root, SFPP_HASH_SIZE);
+    pull.peer = peer;
+    pull.ids.push_back(id);
+    pull.asked = 1;
+    pulls_.push_back(pull);
+}
+#endif
+
 void SfppPuller::noteObjectStored(const uint8_t *root, NodeNum from, pinsketch::Element id, bool isNew, NodeNum probePeer)
 {
     for (auto &entry : pulls_)

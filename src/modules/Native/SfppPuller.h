@@ -83,6 +83,7 @@ class SfppPuller
         return count;
     }
     size_t testRecentRepliesTotal() const { return recentReplyFrames.size(); }
+    void testStartItemPull(const uint8_t *root, NodeNum peer, pinsketch::Element id);
 #endif
 
     // A frame arrived for a pull: count it, push the deadline out and pause a spent reply window.
