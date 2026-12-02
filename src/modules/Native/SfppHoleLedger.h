@@ -149,6 +149,9 @@ class HoleLedger
     // Seeds retry jitter; zero keeps a ledger deterministic for tests.
     void setJitterSeed(uint32_t seed) { jitterState_ = seed; }
 
+    // The node's own identity seeds the default retry stream; zero disables it.
+    static uint32_t defaultJitterSeed();
+
   private:
     Hole *findMutable(const uint8_t *root, pinsketch::Element id);
     uint32_t backoffMs(uint16_t attempts);
@@ -192,7 +195,7 @@ class HoleLedger
     size_t capacity_;
     uint32_t baseBackoffMs_;
     uint32_t maxBackoffMs_;
-    uint32_t jitterState_ = 0;
+    uint32_t jitterState_ = defaultJitterSeed();
     std::deque<Hole> holes_;
 };
 

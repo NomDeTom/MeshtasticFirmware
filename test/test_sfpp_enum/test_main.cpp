@@ -3688,9 +3688,22 @@ void test_retry_jitter_is_seeded_and_bounded()
         return ledger.find(kLedgerRoot, 7)->nextRetryMs;
     };
 
-    const uint32_t first = firstRetry(1);
-    TEST_ASSERT_EQUAL_UINT32(first, firstRetry(1));
-    TEST_ASSERT_TRUE(first != firstRetry(2));
+    myNodeInfo.my_node_num = 1;
+    sfppledger::HoleLedger nodeA(8, 1000, 8000);
+    nodeA.noteHole(kLedgerRoot, 7, LEARNER_NODE, 0, 0);
+    sfppledger::DueRequest dueA;
+    TEST_ASSERT_TRUE(nodeA.nextDue(0, dueA));
+    nodeA.failed(kLedgerRoot, 7, 0);
+    const uint32_t nodeARetry = nodeA.find(kLedgerRoot, 7)->nextRetryMs;
+
+    myNodeInfo.my_node_num = 2;
+    sfppledger::HoleLedger nodeB(8, 1000, 8000);
+    nodeB.noteHole(kLedgerRoot, 7, LEARNER_NODE, 0, 0);
+    sfppledger::DueRequest dueB;
+    TEST_ASSERT_TRUE(nodeB.nextDue(0, dueB));
+    nodeB.failed(kLedgerRoot, 7, 0);
+    TEST_ASSERT_TRUE(nodeARetry != nodeB.find(kLedgerRoot, 7)->nextRetryMs);
+    myNodeInfo.my_node_num = 0;
 
     auto revivedRetry = [](uint32_t seed) {
         sfppledger::HoleLedger ledger(8, 1000, 4000);
