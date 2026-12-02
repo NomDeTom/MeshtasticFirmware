@@ -3674,6 +3674,32 @@ void test_backoff_doubles_to_the_cap()
     }
 }
 
+// A module seeds its ledger from the node number, so two nodes jitter the same retry differently.
+void test_module_retry_jitter_follows_the_node_number()
+{
+    auto retryForNode = [](NodeNum node, const std::string &dir) {
+        myNodeInfo.my_node_num = node;
+        portduino_config.sfpp_db_path = dir + "/";
+        StoreForwardPlusPlusModule module;
+        sfppledger::HoleLedger &ledger = sfppProbe(module).ledger();
+        ledger.noteHole(kLedgerRoot, 7, LEARNER_NODE, 0, 0);
+        sfppledger::DueRequest due;
+        if (!ledger.nextDue(0, due))
+            return (uint32_t)0;
+        ledger.failed(kLedgerRoot, 7, 0);
+        return ledger.find(kLedgerRoot, 7)->nextRetryMs;
+    };
+
+    const uint32_t nodeARetry = retryForNode(1, dirB);
+    const uint32_t nodeBRetry = retryForNode(2, dirC);
+    portduino_config.sfpp_db_path = dirA + "/";
+    myNodeInfo.my_node_num = 0;
+
+    TEST_ASSERT_TRUE(nodeARetry >= 1000 && nodeARetry <= 8000);
+    TEST_ASSERT_TRUE(nodeBRetry >= 1000 && nodeBRetry <= 8000);
+    TEST_ASSERT_TRUE(nodeARetry != nodeBRetry);
+}
+
 // Two ledgers with different seeds jitter the same retry differently, and every delay stays
 // between the base and the maximum.
 void test_retry_jitter_is_seeded_and_bounded()
@@ -3688,24 +3714,9 @@ void test_retry_jitter_is_seeded_and_bounded()
         return ledger.find(kLedgerRoot, 7)->nextRetryMs;
     };
 
-    myNodeInfo.my_node_num = 1;
-    StoreForwardPlusPlusModule nodeA;
-    sfppledger::HoleLedger &ledgerA = sfppProbe(nodeA).ledger();
-    ledgerA.noteHole(kLedgerRoot, 7, LEARNER_NODE, 0, 0);
-    sfppledger::DueRequest dueA;
-    TEST_ASSERT_TRUE(ledgerA.nextDue(0, dueA));
-    ledgerA.failed(kLedgerRoot, 7, 0);
-    const uint32_t nodeARetry = ledgerA.find(kLedgerRoot, 7)->nextRetryMs;
-
-    myNodeInfo.my_node_num = 2;
-    StoreForwardPlusPlusModule nodeB;
-    sfppledger::HoleLedger &ledgerB = sfppProbe(nodeB).ledger();
-    ledgerB.noteHole(kLedgerRoot, 7, LEARNER_NODE, 0, 0);
-    sfppledger::DueRequest dueB;
-    TEST_ASSERT_TRUE(ledgerB.nextDue(0, dueB));
-    ledgerB.failed(kLedgerRoot, 7, 0);
-    TEST_ASSERT_TRUE(nodeARetry != ledgerB.find(kLedgerRoot, 7)->nextRetryMs);
-    myNodeInfo.my_node_num = 0;
+    const uint32_t first = firstRetry(1);
+    TEST_ASSERT_EQUAL_UINT32(first, firstRetry(1)); // the same seed replays the same delay
+    TEST_ASSERT_TRUE(first != firstRetry(2));
 
     auto revivedRetry = [](uint32_t seed) {
         sfppledger::HoleLedger ledger(8, 1000, 4000);
@@ -8554,6 +8565,7 @@ void setup()
     RUN_TEST(test_clockless_restore_clamps_a_future_stamp);
     RUN_TEST(test_backoff_doubles_to_the_cap);
     RUN_TEST(test_recent_replies_are_bounded_per_peer);
+    RUN_TEST(test_module_retry_jitter_follows_the_node_number);
     RUN_TEST(test_retry_jitter_is_seeded_and_bounded);
     RUN_TEST(test_advert_adds_a_source_without_resetting_backoff);
     RUN_TEST(test_one_request_in_flight_per_hole);
