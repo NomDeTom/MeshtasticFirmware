@@ -5248,9 +5248,8 @@ void test_backoff_survives_repeated_adverts()
     TEST_ASSERT_EQUAL_UINT(1, hole->sources.size());
 }
 
-// An item request that goes quiet part way keeps what arrived; after the backoff the ledger asks
-// for the rest only, and the learner converges.
-void test_stalled_exchange_suspends_and_resumes_with_frames()
+// An item request that goes quiet part way keeps what arrived; the retry names only the rest.
+void test_resend_asks_only_the_missing_ids()
 {
     ingestProvider(6);
     buildLearnerFromCopy();
@@ -8523,7 +8522,7 @@ void setup()
     RUN_TEST(test_ledger_launches_only_a_due_hole);
     RUN_TEST(test_backoff_survives_repeated_adverts);
     RUN_TEST(test_busy_advert_is_queued);
-    RUN_TEST(test_stalled_exchange_suspends_and_resumes_with_frames);
+    RUN_TEST(test_resend_asks_only_the_missing_ids);
     RUN_TEST(test_hole_is_dropped_only_past_the_window);
     RUN_TEST(test_pull_retry_option_and_park_are_gone);
     RUN_TEST(test_overheard_listing_opens_no_hole);
