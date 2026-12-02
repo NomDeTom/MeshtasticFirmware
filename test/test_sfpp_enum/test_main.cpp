@@ -3689,20 +3689,22 @@ void test_retry_jitter_is_seeded_and_bounded()
     };
 
     myNodeInfo.my_node_num = 1;
-    sfppledger::HoleLedger nodeA(8, 1000, 8000);
-    nodeA.noteHole(kLedgerRoot, 7, LEARNER_NODE, 0, 0);
+    StoreForwardPlusPlusModule nodeA;
+    sfppledger::HoleLedger &ledgerA = sfppProbe(nodeA).ledger();
+    ledgerA.noteHole(kLedgerRoot, 7, LEARNER_NODE, 0, 0);
     sfppledger::DueRequest dueA;
-    TEST_ASSERT_TRUE(nodeA.nextDue(0, dueA));
-    nodeA.failed(kLedgerRoot, 7, 0);
-    const uint32_t nodeARetry = nodeA.find(kLedgerRoot, 7)->nextRetryMs;
+    TEST_ASSERT_TRUE(ledgerA.nextDue(0, dueA));
+    ledgerA.failed(kLedgerRoot, 7, 0);
+    const uint32_t nodeARetry = ledgerA.find(kLedgerRoot, 7)->nextRetryMs;
 
     myNodeInfo.my_node_num = 2;
-    sfppledger::HoleLedger nodeB(8, 1000, 8000);
-    nodeB.noteHole(kLedgerRoot, 7, LEARNER_NODE, 0, 0);
+    StoreForwardPlusPlusModule nodeB;
+    sfppledger::HoleLedger &ledgerB = sfppProbe(nodeB).ledger();
+    ledgerB.noteHole(kLedgerRoot, 7, LEARNER_NODE, 0, 0);
     sfppledger::DueRequest dueB;
-    TEST_ASSERT_TRUE(nodeB.nextDue(0, dueB));
-    nodeB.failed(kLedgerRoot, 7, 0);
-    TEST_ASSERT_TRUE(nodeARetry != nodeB.find(kLedgerRoot, 7)->nextRetryMs);
+    TEST_ASSERT_TRUE(ledgerB.nextDue(0, dueB));
+    ledgerB.failed(kLedgerRoot, 7, 0);
+    TEST_ASSERT_TRUE(nodeARetry != ledgerB.find(kLedgerRoot, 7)->nextRetryMs);
     myNodeInfo.my_node_num = 0;
 
     auto revivedRetry = [](uint32_t seed) {

@@ -37,6 +37,7 @@ StoreForwardPlusPlusModule::StoreForwardPlusPlusModule()
                  SfppSendLane lane) { return sendEnumMessage(msg, to, type, scope, sketchBytes, port, lane); },
           clock_, pullHost())
 {
+    ledger_.setJitterSeed(myNodeInfo.my_node_num);
     uint8_t derived[SFPP_HASH_SIZE] = {0};
     const bool haveDerived = deriveRootFromChannel(0, derived);
     encryptedOk = true;

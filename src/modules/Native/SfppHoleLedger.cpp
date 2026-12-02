@@ -1,5 +1,4 @@
 #include "SfppHoleLedger.h"
-#include "mesh/NodeDB.h"
 #include "mesh/Throttle.h"
 
 #include <algorithm>
@@ -7,11 +6,6 @@
 
 namespace sfppledger
 {
-
-uint32_t HoleLedger::defaultJitterSeed()
-{
-    return myNodeInfo.my_node_num;
-}
 
 LedgerHoleRecord HoleLedger::toRecord(const Hole &hole) const
 {
