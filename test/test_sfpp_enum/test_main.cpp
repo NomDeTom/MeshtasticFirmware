@@ -5232,6 +5232,30 @@ void test_busy_advert_is_queued()
     TEST_ASSERT_EQUAL_UINT(1, sfppHarness(*learner).pullsInFlight());
 }
 
+// An overheard fill whose peer summary differs opens a listing hole for that peer.
+void test_overheard_completion_notes_mismatch()
+{
+    ingestProvider(2);
+    buildLearnerFromCopy();
+    TEST_ASSERT_TRUE(deleteNewest(dirB, kBucket, 1));
+    sfppHarness(*learner).advertNow();
+    myNodeInfo.my_node_num = LEARNER_NODE;
+    testRouter->sent.clear();
+    TEST_ASSERT_GREATER_THAN(0, learner->runOnce());
+    for (const auto &p : takeSent()) {
+        if (typeOf(p) == meshtastic_StoreForwardPlusPlus_SFPP_message_type_ADVERT)
+            TEST_ASSERT_TRUE(deliver(provider, PROVIDER_NODE, p));
+    }
+
+    uint8_t root[SFPP_HASH_SIZE];
+    TEST_ASSERT_TRUE(readRoot(dirA, root));
+    const pinsketch::Element id = shortIdFor(ingested[0].id, ingested[0].text);
+    SfppPuller &puller = sfppHarness(*provider).probe().puller();
+    puller.testStartItemPull(root, LEARNER_NODE, id);
+    puller.noteObjectStored(root, PROVIDER_NODE, id, true, 0);
+    TEST_ASSERT_NOT_NULL(sfppHarness(*provider).ledger().find(root, kListingHole));
+}
+
 // An overheard fill whose peer summary still matches does not open a listing hole.
 void test_overheard_completion_rechecks_summary()
 {
@@ -5253,6 +5277,32 @@ void test_overheard_completion_rechecks_summary()
     puller.testStartItemPull(root, LEARNER_NODE, id);
     puller.noteObjectStored(root, PROVIDER_NODE, id, true, 0);
     TEST_ASSERT_NULL(sfppHarness(*provider).ledger().find(root, kListingHole));
+}
+
+// The busy-advert queue keeps its bound and replaces an older advert from the same peer.
+void test_busy_advert_queue_bound_and_newest()
+{
+    SfppTestProbe &probe = sfppHarness(*provider).probe();
+    meshtastic_MeshPacket mp = meshtastic_MeshPacket_init_zero;
+    meshtastic_StoreForwardPlusPlus msg = meshtastic_StoreForwardPlusPlus_init_default;
+
+    for (NodeNum from = 1; from <= 9; from++) {
+        mp.from = from;
+        msg.sr_count = from;
+        probe.queueAdvert(mp, msg);
+    }
+    TEST_ASSERT_EQUAL_UINT(8, probe.queuedAdverts());
+    TEST_ASSERT_EQUAL_UINT(2, probe.queuedAdvertFrom(0)); // peer 1 was dropped
+    TEST_ASSERT_EQUAL_UINT(9, probe.queuedAdvertFrom(7));
+
+    mp.from = 42;
+    msg.sr_count = 1;
+    probe.queueAdvert(mp, msg);
+    msg.sr_count = 2;
+    probe.queueAdvert(mp, msg);
+    TEST_ASSERT_EQUAL_UINT(8, probe.queuedAdverts());
+    TEST_ASSERT_EQUAL_UINT(42, probe.queuedAdvertFrom(7));
+    TEST_ASSERT_EQUAL_UINT(2, probe.queuedAdvertCount(7));
 }
 
 // Adverts heard during a backoff neither send nor reset it.
@@ -8549,7 +8599,9 @@ void setup()
     RUN_TEST(test_ledger_launches_only_a_due_hole);
     RUN_TEST(test_backoff_survives_repeated_adverts);
     RUN_TEST(test_busy_advert_is_queued);
+    RUN_TEST(test_overheard_completion_notes_mismatch);
     RUN_TEST(test_overheard_completion_rechecks_summary);
+    RUN_TEST(test_busy_advert_queue_bound_and_newest);
     RUN_TEST(test_resend_asks_only_the_missing_ids);
     RUN_TEST(test_hole_is_dropped_only_past_the_window);
     RUN_TEST(test_pull_retry_option_and_park_are_gone);

@@ -72,6 +72,12 @@ struct SfppTestProbe {
     void advertNow() { module_.scheduler_.forceAdvertNow(); }
     void refusePulls(uint32_t n) { module_.testPullRefusals_ = n; }
     size_t queuedAdverts() const { return module_.queuedAdverts_.size(); }
+    void queueAdvert(const meshtastic_MeshPacket &mp, const meshtastic_StoreForwardPlusPlus &msg)
+    {
+        module_.queueAdvert(mp, msg);
+    }
+    NodeNum queuedAdvertFrom(size_t i) const { return module_.queuedAdverts_[i].from; }
+    uint32_t queuedAdvertCount(size_t i) const { return module_.queuedAdverts_[i].msg.sr_count; }
     SfppClock &clock() { return module_.clock_; }
 
   private:
@@ -129,6 +135,9 @@ class SfppHarness
     void advertNow() { probe_.advertNow(); }
     void refusePulls(uint32_t n) { probe_.refusePulls(n); }
     size_t queuedAdverts() const { return probe_.queuedAdverts(); }
+    void queueAdvert(const meshtastic_MeshPacket &mp, const meshtastic_StoreForwardPlusPlus &msg) { probe_.queueAdvert(mp, msg); }
+    NodeNum queuedAdvertFrom(size_t i) const { return probe_.queuedAdvertFrom(i); }
+    uint32_t queuedAdvertCount(size_t i) const { return probe_.queuedAdvertCount(i); }
 
     SfppClock &clock() { return probe_.clock(); }
 
