@@ -663,8 +663,11 @@ void SfppPuller::noteObjectStored(const uint8_t *root, NodeNum from, pinsketch::
             entry.fromPeer += filled;
         else
             entry.notFromPeer += filled;
-        if (before != 0 && entry.ids.empty())
+        if (before != 0 && entry.ids.empty()) {
+            if (!host_.summaryMatchesPeer(root, entry.peer))
+                ledger_.noteHole(root, sfppledger::HoleLedger::kListingId, entry.peer, 0, clock_.monoNowMs());
             endPull(i, "complete");
+        }
     }
 }
 
