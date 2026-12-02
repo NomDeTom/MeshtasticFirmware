@@ -3692,6 +3692,39 @@ void test_retry_jitter_is_seeded_and_bounded()
     TEST_ASSERT_EQUAL_UINT32(first, firstRetry(1));
     TEST_ASSERT_TRUE(first != firstRetry(2));
 
+    auto revivedRetry = [](uint32_t seed) {
+        sfppledger::HoleLedger ledger(8, 1000, 4000);
+        ledger.setJitterSeed(seed);
+        ledger.noteHole(kLedgerRoot, 7, LEARNER_NODE, 0, 0);
+        uint32_t now = 0;
+        for (int attempt = 0; attempt < 4; attempt++) {
+            sfppledger::DueRequest due;
+            TEST_ASSERT_TRUE(ledger.nextDue(now, due));
+            ledger.failed(kLedgerRoot, 7, now);
+            now = ledger.find(kLedgerRoot, 7)->nextRetryMs;
+        }
+        TEST_ASSERT_TRUE(ledger.noteHole(kLedgerRoot, 7, LEARNER2_NODE, 0, now));
+        return ledger.find(kLedgerRoot, 7)->nextRetryMs - now;
+    };
+
+    auto struckRetry = [](uint32_t seed) {
+        sfppledger::HoleLedger ledger(8, 1000, 4000);
+        ledger.setJitterSeed(seed);
+        ledger.noteHole(kLedgerRoot, 7, LEARNER_NODE, 0, 0);
+        ledger.noteHole(kLedgerRoot, 7, LEARNER2_NODE, 0, 0);
+        sfppledger::DueRequest due;
+        TEST_ASSERT_TRUE(ledger.nextDue(0, due));
+        ledger.strike(kLedgerRoot, 7, due.peer, 0);
+        return ledger.find(kLedgerRoot, 7)->nextRetryMs;
+    };
+
+    const uint32_t revived = revivedRetry(1);
+    const uint32_t struck = struckRetry(1);
+    TEST_ASSERT_TRUE(revived >= 1000 && revived <= 4000);
+    TEST_ASSERT_TRUE(struck >= 1000 && struck <= 4000);
+    TEST_ASSERT_TRUE(revived != revivedRetry(2));
+    TEST_ASSERT_TRUE(struck != struckRetry(2));
+
     for (uint32_t seed : {1u, 2u, 12345u}) {
         sfppledger::HoleLedger ledger(8, 1000, 4000);
         ledger.setJitterSeed(seed);
@@ -3703,7 +3736,7 @@ void test_retry_jitter_is_seeded_and_bounded()
             ledger.failed(kLedgerRoot, 7, now);
             const sfppledger::Hole *hole = ledger.find(kLedgerRoot, 7);
             TEST_ASSERT_TRUE(hole->nextRetryMs >= now + 1000);
-            TEST_ASSERT_TRUE(hole->nextRetryMs <= now + 8000);
+            TEST_ASSERT_TRUE(hole->nextRetryMs <= now + 4000);
             now = hole->nextRetryMs;
         }
     }
