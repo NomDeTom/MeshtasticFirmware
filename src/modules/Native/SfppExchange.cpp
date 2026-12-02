@@ -201,6 +201,7 @@ void StoreForwardPlusPlusModule::handleEnumAdvert(const meshtastic_MeshPacket &m
     peerState_.noteLink(mp.from, ledger_);
     if (advert.scope.contentClass != sfppsr::kTextClass)
         return; // only text is archived so far
+    // A pull is the only exchange that queues an advert; serving drains before adverts each tick.
     if (puller_.pullInFlight()) {
         queueAdvert(mp, *t);
         return;

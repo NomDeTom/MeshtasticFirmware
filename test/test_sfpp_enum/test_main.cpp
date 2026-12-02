@@ -4322,12 +4322,8 @@ void test_decodeKnownToExceedTheSketchIsSkipped()
                 TEST_ASSERT_TRUE(deliver(learner, LEARNER_NODE, out));
     takeSent();
 
-    // The next advert skips the decode; the holes the listing noted are already being fetched, so no
-    // second listing is asked for.
-    Time::setTestMillis(Time::getMillis() + 16 * 60 * 1000);
-    myNodeInfo.my_node_num = LEARNER_NODE;
-    learner->runOnce();
-    takeSent();
+    // The next advert skips the decode: the first advert's difference was larger than the sketch.
+    // The holes the listing noted are still open, so no second listing is asked for.
     TEST_ASSERT_TRUE(deliver(learner, LEARNER_NODE, advert));
     TEST_ASSERT_EQUAL_UINT32(1, sfppHarness(*learner).sketchSkips());
     TEST_ASSERT_EQUAL_UINT32(
@@ -5229,6 +5225,8 @@ void test_busy_advert_is_queued()
 
     stepPuller(learner, LEARNER_NODE, 360 * 1000); // expire the pull; the queued advert is drained
     TEST_ASSERT_EQUAL_UINT(0, sfppHarness(*learner).queuedAdverts());
+    TEST_ASSERT_EQUAL_UINT(0, sfppHarness(*learner).pullsInFlight()); // its failed holes back off
+    stepPuller(learner, LEARNER_NODE, 30 * 1000);                     // the drained advert's holes are due
     TEST_ASSERT_EQUAL_UINT(1, sfppHarness(*learner).pullsInFlight());
 }
 
@@ -5282,7 +5280,8 @@ void test_overheard_completion_rechecks_summary()
 // The busy-advert queue keeps its bound and replaces an older advert from the same peer.
 void test_busy_advert_queue_bound_and_newest()
 {
-    SfppTestProbe &probe = sfppHarness(*provider).probe();
+    SfppHarness harness = sfppHarness(*provider);
+    SfppTestProbe &probe = harness.probe();
     meshtastic_MeshPacket mp = meshtastic_MeshPacket_init_zero;
     meshtastic_StoreForwardPlusPlus msg = meshtastic_StoreForwardPlusPlus_init_default;
 
@@ -7114,28 +7113,29 @@ void test_settled_hole_does_not_hide_a_second_difference()
     TEST_ASSERT_TRUE(containsId(listedIds(wanted), holeId));
 
     // The provider gains a second object the learner lacks while the hole is in flight, so this
-    // advert starts no listing for it.
+    // advert is queued behind the pull.
     ingestOn(provider, PROVIDER_NODE, 0x61000002, "provider only");
     const pinsketch::Element secondId = shortIdFor(0x61000002, "provider only");
     const meshtastic_MeshPacket withSecond = runProviderOnce();
     TEST_ASSERT_TRUE(deliver(learner, LEARNER_NODE, withSecond));
+    TEST_ASSERT_EQUAL_UINT(1, sfppHarness(*learner).queuedAdverts());
 
     // A refused object whose short ID was not requested no longer strikes the request; quarantine
     // the sole source directly, which is the state the fold below needs.
     sfppHarness(*learner).ledger().strike(root, holeId, PROVIDER_NODE, Time::getMillis());
     TEST_ASSERT_TRUE(sfppHarness(*learner).ledger().quarantined(root, holeId));
 
-    // Folding here would make count and checksum agree and lose the second object, so it must not
-    // happen: the local set still has three objects against the peer's four.
-    TEST_ASSERT_EQUAL_UINT(0, stepPuller(learner, LEARNER_NODE, 2000).size());
+    // The item pull expires and the queued advert is decoded. Folding the quarantined hole here
+    // would make count and checksum agree and lose the second object, so it must not happen: the
+    // local set still has three objects against the peer's four.
+    TEST_ASSERT_EQUAL_UINT(0, stepPuller(learner, LEARNER_NODE, 60 * 1000).size());
+    TEST_ASSERT_EQUAL_UINT(0, sfppHarness(*learner).queuedAdverts());
     constexpr uint32_t WINDOW_S = 24 * 60 * 60 - 300;
     sfppsr::SetSummary summary(48);
     TEST_ASSERT_TRUE(sfppHarness(*learner).store().buildWindowSummary(root, SFPP_HASH_SIZE, 48, WINDOW_S, 300, summary));
     TEST_ASSERT_EQUAL_UINT32(3, summary.count());
 
-    // The next advert still differs; the listing names the second object and it is requested.
-    const meshtastic_MeshPacket again = runProviderOnce();
-    TEST_ASSERT_TRUE(deliver(learner, LEARNER_NODE, again));
+    // The listing still differs, so it names the second object and it is requested.
     std::vector<meshtastic_MeshPacket> listAgain = stepPuller(learner, LEARNER_NODE);
     TEST_ASSERT_EQUAL_UINT(1, listAgain.size());
     TEST_ASSERT_EQUAL(meshtastic_StoreForwardPlusPlus_SFPP_message_type_ENUM_REQUEST, decodeSfpp(listAgain[0]).sfpp_message_type);

@@ -38,6 +38,9 @@ bool SfppPuller::noteAdvertDifference(const sfppsr::Advert &advert, sfppsr::SetS
 
     std::vector<pinsketch::Element> difference;
     if (!local.difference(advert.sketch, difference)) {
+        // The next advert from this peer can skip the decode: the difference is known to be larger
+        // than the sketch. Listing is the fallback either way, so a bad sketch still converges.
+        host_.notePeerDifference(peer, root, advert.sketch.capacity() + 1);
         logDecode("fail", 0, 0);
         return false;
     }
@@ -676,7 +679,9 @@ void SfppPuller::noteObjectStored(const uint8_t *root, NodeNum from, pinsketch::
         else
             entry.notFromPeer += filled;
         if (before != 0 && entry.ids.empty()) {
-            if (!host_.summaryMatchesPeer(root, entry.peer))
+            // Only an overheard fill leaves a difference against the peer we asked; a reply from that
+            // peer already told us what it holds.
+            if (from != entry.peer && !host_.summaryMatchesPeer(root, entry.peer))
                 ledger_.noteHole(root, sfppledger::HoleLedger::kListingId, entry.peer, 0, clock_.monoNowMs());
             endPull(i, "complete");
         }
