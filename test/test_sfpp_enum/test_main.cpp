@@ -206,6 +206,8 @@ class TestRoutingModule : public RoutingModule
 class TestSfppModule : public StoreForwardPlusPlusModule
 {
   public:
+    TestSfppModule() { sfppProbe(*this).ledger().setJitterSeed(0); }
+
     using StoreForwardPlusPlusModule::handleReceived;
     using StoreForwardPlusPlusModule::handleReceivedProtobuf;
     using StoreForwardPlusPlusModule::runOnce;
@@ -3669,6 +3671,41 @@ void test_backoff_doubles_to_the_cap()
         ledger.failed(kLedgerRoot, 7, now);
         TEST_ASSERT_FALSE(ledger.nextDue(now + delay - 1, due));
         now += delay;
+    }
+}
+
+// Two ledgers with different seeds jitter the same retry differently, and every delay stays
+// between the base and the maximum.
+void test_retry_jitter_is_seeded_and_bounded()
+{
+    auto firstRetry = [](uint32_t seed) {
+        sfppledger::HoleLedger ledger(8, 1000, 8000);
+        ledger.setJitterSeed(seed);
+        ledger.noteHole(kLedgerRoot, 7, LEARNER_NODE, 0, 0);
+        sfppledger::DueRequest due;
+        TEST_ASSERT_TRUE(ledger.nextDue(0, due));
+        ledger.failed(kLedgerRoot, 7, 0);
+        return ledger.find(kLedgerRoot, 7)->nextRetryMs;
+    };
+
+    const uint32_t first = firstRetry(1);
+    TEST_ASSERT_EQUAL_UINT32(first, firstRetry(1));
+    TEST_ASSERT_TRUE(first != firstRetry(2));
+
+    for (uint32_t seed : {1u, 2u, 12345u}) {
+        sfppledger::HoleLedger ledger(8, 1000, 4000);
+        ledger.setJitterSeed(seed);
+        ledger.noteHole(kLedgerRoot, 7, LEARNER_NODE, 0, 0);
+        uint32_t now = 0;
+        for (int attempt = 0; attempt < 4; attempt++) {
+            sfppledger::DueRequest due;
+            TEST_ASSERT_TRUE(ledger.nextDue(now, due));
+            ledger.failed(kLedgerRoot, 7, now);
+            const sfppledger::Hole *hole = ledger.find(kLedgerRoot, 7);
+            TEST_ASSERT_TRUE(hole->nextRetryMs >= now + 1000);
+            TEST_ASSERT_TRUE(hole->nextRetryMs <= now + 8000);
+            now = hole->nextRetryMs;
+        }
     }
 }
 
@@ -8469,6 +8506,7 @@ void setup()
     RUN_TEST(test_clockless_restore_clamps_a_future_stamp);
     RUN_TEST(test_backoff_doubles_to_the_cap);
     RUN_TEST(test_recent_replies_are_bounded_per_peer);
+    RUN_TEST(test_retry_jitter_is_seeded_and_bounded);
     RUN_TEST(test_advert_adds_a_source_without_resetting_backoff);
     RUN_TEST(test_one_request_in_flight_per_hole);
     RUN_TEST(test_ledger_bounds_evict_quarantined_first);

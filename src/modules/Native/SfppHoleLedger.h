@@ -146,9 +146,13 @@ class HoleLedger
     const Hole *find(const uint8_t *root, pinsketch::Element id) const;
     size_t size() const { return holes_.size(); }
 
+    // Seeds retry jitter; zero keeps a ledger deterministic for tests.
+    void setJitterSeed(uint32_t seed) { jitterState_ = seed; }
+
   private:
     Hole *findMutable(const uint8_t *root, pinsketch::Element id);
-    uint32_t backoffMs(uint16_t attempts) const;
+    uint32_t backoffMs(uint16_t attempts);
+    uint32_t nextJitter();
     uint32_t ageS(const Hole &hole, uint32_t nowMs) const;
     bool evictOne(uint32_t nowMs);
     void sendTo(Hole &hole, SourceTry &source, DueRequest &out);
@@ -188,6 +192,7 @@ class HoleLedger
     size_t capacity_;
     uint32_t baseBackoffMs_;
     uint32_t maxBackoffMs_;
+    uint32_t jitterState_ = 0;
     std::deque<Hole> holes_;
 };
 

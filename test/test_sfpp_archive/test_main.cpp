@@ -130,6 +130,8 @@ class TestRoutingModule : public RoutingModule
 class TestSfppModule : public StoreForwardPlusPlusModule
 {
   public:
+    TestSfppModule() { sfppProbe(*this).ledger().setJitterSeed(0); }
+
     using StoreForwardPlusPlusModule::handleReceived;
     using StoreForwardPlusPlusModule::handleReceivedProtobuf;
     using StoreForwardPlusPlusModule::runOnce;

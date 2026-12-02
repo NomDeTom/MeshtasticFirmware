@@ -103,12 +103,25 @@ const Hole *HoleLedger::find(const uint8_t *root, pinsketch::Element id) const
     return const_cast<HoleLedger *>(this)->findMutable(root, id);
 }
 
-uint32_t HoleLedger::backoffMs(uint16_t attempts) const
+uint32_t HoleLedger::nextJitter()
+{
+    jitterState_ ^= jitterState_ << 13;
+    jitterState_ ^= jitterState_ >> 17;
+    jitterState_ ^= jitterState_ << 5;
+    return jitterState_;
+}
+
+uint32_t HoleLedger::backoffMs(uint16_t attempts)
 {
     uint32_t delay = baseBackoffMs_;
     for (uint16_t i = 1; i < attempts && delay < maxBackoffMs_; i++)
         delay = delay > maxBackoffMs_ / 2 ? maxBackoffMs_ : delay * 2;
-    return std::min(delay, maxBackoffMs_);
+    delay = std::min(delay, maxBackoffMs_);
+    if (jitterState_ == 0 || delay == 0)
+        return delay;
+    const uint32_t span = delay / 4;
+    const uint32_t offset = nextJitter() % (2 * span + 1);
+    return (uint32_t)std::clamp<int64_t>((int64_t)delay + offset - span, baseBackoffMs_, maxBackoffMs_);
 }
 
 uint32_t HoleLedger::ageS(const Hole &hole, uint32_t nowMs) const
