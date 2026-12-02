@@ -5232,15 +5232,27 @@ void test_busy_advert_is_queued()
     TEST_ASSERT_EQUAL_UINT(1, sfppHarness(*learner).pullsInFlight());
 }
 
-// An overheard fill that empties a wanted set keeps the peer's difference as a listing hole.
+// An overheard fill whose peer summary still matches does not open a listing hole.
 void test_overheard_completion_rechecks_summary()
 {
+    ingestProvider(1);
+    buildLearnerFromCopy();
+    sfppHarness(*learner).advertNow();
+    myNodeInfo.my_node_num = LEARNER_NODE;
+    testRouter->sent.clear();
+    TEST_ASSERT_GREATER_THAN(0, learner->runOnce());
+    for (const auto &p : takeSent()) {
+        if (typeOf(p) == meshtastic_StoreForwardPlusPlus_SFPP_message_type_ADVERT)
+            TEST_ASSERT_TRUE(deliver(provider, PROVIDER_NODE, p));
+    }
+
     uint8_t root[SFPP_HASH_SIZE];
     TEST_ASSERT_TRUE(readRoot(dirA, root));
+    const pinsketch::Element id = shortIdFor(ingested[0].id, ingested[0].text);
     SfppPuller &puller = sfppHarness(*provider).probe().puller();
-    puller.testStartItemPull(root, LEARNER_NODE, 0x1234);
-    puller.noteObjectStored(root, PROVIDER_NODE, 0x1234, true, 0);
-    TEST_ASSERT_NOT_NULL(sfppHarness(*provider).ledger().find(root, kListingHole));
+    puller.testStartItemPull(root, LEARNER_NODE, id);
+    puller.noteObjectStored(root, PROVIDER_NODE, id, true, 0);
+    TEST_ASSERT_NULL(sfppHarness(*provider).ledger().find(root, kListingHole));
 }
 
 // Adverts heard during a backoff neither send nor reset it.
