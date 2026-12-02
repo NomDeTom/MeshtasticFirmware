@@ -164,6 +164,27 @@ uint32_t StoreForwardPlusPlusModule::ownSignatureOverhead()
                : 0;
 }
 
+void StoreForwardPlusPlusModule::queueAdvert(const meshtastic_MeshPacket &mp, const meshtastic_StoreForwardPlusPlus &msg)
+{
+    for (auto it = queuedAdverts_.begin(); it != queuedAdverts_.end(); ++it)
+        if (it->from == mp.from) {
+            queuedAdverts_.erase(it);
+            break;
+        }
+    queuedAdverts_.push_back({mp, msg, mp.from});
+    if (queuedAdverts_.size() > 8)
+        queuedAdverts_.pop_front();
+}
+
+void StoreForwardPlusPlusModule::drainQueuedAdverts()
+{
+    if (puller_.pullInFlight() || queuedAdverts_.empty())
+        return;
+    QueuedAdvert queued = queuedAdverts_.front();
+    queuedAdverts_.pop_front();
+    handleEnumAdvert(queued.mp, &queued.msg);
+}
+
 void StoreForwardPlusPlusModule::handleEnumAdvert(const meshtastic_MeshPacket &mp, meshtastic_StoreForwardPlusPlus *t)
 {
     sfppsr::Advert advert;
@@ -180,6 +201,10 @@ void StoreForwardPlusPlusModule::handleEnumAdvert(const meshtastic_MeshPacket &m
     peerState_.noteLink(mp.from, ledger_);
     if (advert.scope.contentClass != sfppsr::kTextClass)
         return; // only text is archived so far
+    if (puller_.pullInFlight()) {
+        queueAdvert(mp, *t);
+        return;
+    }
     const SfppPeerState::AdvertUpdate advertUpdate =
         peerState_.noteAdvert(mp.from, root, advert.storeScope, advert, clock_.monoNowMs());
     const bool summaryChanged = advertUpdate.summaryChanged;

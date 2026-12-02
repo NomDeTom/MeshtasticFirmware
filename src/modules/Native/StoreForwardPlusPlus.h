@@ -171,6 +171,15 @@ class StoreForwardPlusPlusModule : public ProtobufModule<meshtastic_StoreForward
     uint32_t serveWithheldCount = 0;
     uint32_t lastWithheldLogMs = 0;
 
+    struct QueuedAdvert {
+        meshtastic_MeshPacket mp;
+        meshtastic_StoreForwardPlusPlus msg;
+        NodeNum from = 0;
+    };
+    void queueAdvert(const meshtastic_MeshPacket &mp, const meshtastic_StoreForwardPlusPlus &msg);
+    void drainQueuedAdverts();
+    std::deque<QueuedAdvert> queuedAdverts_;
+
     sfppledger::HoleLedger ledger_;
     SfppPeerState peerState_{clock_};
     SfppScheduler scheduler_;

@@ -71,6 +71,7 @@ struct SfppTestProbe {
     bool advertAnswerPending() const { return module_.scheduler_.advertAnswerPending(); }
     void advertNow() { module_.scheduler_.forceAdvertNow(); }
     void refusePulls(uint32_t n) { module_.testPullRefusals_ = n; }
+    size_t queuedAdverts() const { return module_.queuedAdverts_.size(); }
     SfppClock &clock() { return module_.clock_; }
 
   private:
@@ -127,6 +128,7 @@ class SfppHarness
     bool advertAnswerPending() const { return probe_.advertAnswerPending(); }
     void advertNow() { probe_.advertNow(); }
     void refusePulls(uint32_t n) { probe_.refusePulls(n); }
+    size_t queuedAdverts() const { return probe_.queuedAdverts(); }
 
     SfppClock &clock() { return probe_.clock(); }
 

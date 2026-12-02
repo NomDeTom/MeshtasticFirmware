@@ -5214,6 +5214,20 @@ void test_ledger_launches_only_a_due_hole()
     TEST_ASSERT_EQUAL_UINT(2, sfppHarness(*learner).ledger().find(root, kListingHole)->attempts);
 }
 
+// A mismatching advert heard while another peer's pull is in flight is kept, not dropped.
+void test_busy_advert_is_queued()
+{
+    ingestProvider(6);
+    buildLearnerFromCopy();
+    TEST_ASSERT_TRUE(deleteNewest(dirB, kBucket, 4));
+    driveToItemRequest(learner, LEARNER_NODE);
+    TEST_ASSERT_EQUAL_UINT(1, sfppHarness(*learner).pullsInFlight());
+
+    meshtastic_MeshPacket advert = runProviderOnce();
+    TEST_ASSERT_TRUE(deliver(learner, LEARNER_NODE, advert));
+    TEST_ASSERT_EQUAL_UINT(1, sfppHarness(*learner).queuedAdverts());
+}
+
 // Adverts heard during a backoff neither send nor reset it.
 void test_backoff_survives_repeated_adverts()
 {
@@ -8508,6 +8522,7 @@ void setup()
     RUN_TEST(test_clock_change_triggers_a_maintenance_pass);
     RUN_TEST(test_ledger_launches_only_a_due_hole);
     RUN_TEST(test_backoff_survives_repeated_adverts);
+    RUN_TEST(test_busy_advert_is_queued);
     RUN_TEST(test_stalled_exchange_suspends_and_resumes_with_frames);
     RUN_TEST(test_hole_is_dropped_only_past_the_window);
     RUN_TEST(test_pull_retry_option_and_park_are_gone);

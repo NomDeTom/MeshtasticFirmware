@@ -169,6 +169,7 @@ int32_t StoreForwardPlusPlusModule::runOnce()
     // Serving and pulling share the pacer slot; the ledger is the only thing that sends a request.
     server_.drainOne(clock_.monoNowMs());
     puller_.pump();
+    drainQueuedAdverts();
 
     // Adverts keep their own schedule: a backlog, a due hole or a pull in flight never silences them.
     const uint32_t nowMs = clock_.monoNowMs();
