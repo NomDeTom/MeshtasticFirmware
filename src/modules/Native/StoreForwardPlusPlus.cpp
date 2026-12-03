@@ -17,8 +17,10 @@
 
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <iterator>
 #include <string>
+#include <unistd.h>
 #include <utility>
 #include <vector>
 
@@ -52,6 +54,7 @@ StoreForwardPlusPlusModule::StoreForwardPlusPlusModule()
         return;
     }
     ledger_.attachStore(&store_);
+    loadAdvertSeq();
     this->setInterval(15 * 1000);
 }
 
@@ -148,13 +151,14 @@ int32_t StoreForwardPlusPlusModule::runOnce()
     }
     if (haveActiveRoot_ && memcmp(activeRoot_, root_hash_bytes, SFPP_HASH_SIZE) != 0) {
         // Every piece keyed to the old root is dropped: pulls, holes, queued frames, serve-once,
-        // requester shares, cached peer scopes and a pending advert answer. The serve window budget
-        // is archive-wide, not root-keyed, and stays.
+        // requester shares, cached peer scopes, advert sequence records and a pending advert answer.
+        // The serve window budget is archive-wide, not root-keyed, and stays.
         puller_.forgetAll();
         ledger_.forgetAll();
         server_.forgetAll();
         scheduler_.forgetRoot();
         peerState_.forgetRoots();
+        advertSeqs_.clear();
     }
     memcpy(activeRoot_, root_hash_bytes, SFPP_HASH_SIZE);
     haveActiveRoot_ = true;
@@ -541,5 +545,108 @@ StoreForwardPlusPlusModule::ingestTextPacket(const meshtastic_MeshPacket &mp, co
 }
 
 StoreForwardPlusPlusModule *storeForwardPlusPlusModule;
+
+bool StoreForwardPlusPlusModule::writeAdvertSeqBlock(uint32_t block)
+{
+    const std::string path = portduino_config.sfpp_db_path + "storeforwardpp.seq";
+    const std::string tmp = path + ".tmp";
+    FILE *file = fopen(tmp.c_str(), "w");
+    if (file == nullptr)
+        return false;
+    bool ok = fprintf(file, "%u\n", (unsigned)block) > 0;
+    ok = fflush(file) == 0 && ok;
+    ok = fsync(fileno(file)) == 0 && ok;
+    ok = fclose(file) == 0 && ok;
+    if (!ok) {
+        remove(tmp.c_str());
+        return false;
+    }
+    return rename(tmp.c_str(), path.c_str()) == 0;
+}
+
+void StoreForwardPlusPlusModule::warnAdvertSeqOnce()
+{
+    if (advertSeqWarned_)
+        return;
+    LOG_WARN("SF++ advert sequence file is not writable; adverts will omit advert_seq");
+    advertSeqWarned_ = true;
+    advertSeqWarns_++;
+}
+
+void StoreForwardPlusPlusModule::loadAdvertSeq()
+{
+    const std::string path = portduino_config.sfpp_db_path + "storeforwardpp.seq";
+    uint32_t block = 1;
+    std::ifstream in(path);
+    if (in) {
+        std::string line;
+        if (std::getline(in, line)) {
+            try {
+                const unsigned long parsed = std::stoul(line);
+                if (parsed > 0 && parsed < UINT32_MAX - kAdvertSeqBlock)
+                    block = (uint32_t)parsed;
+            } catch (...) {
+                block = 1;
+            }
+        }
+    }
+    advertSeq_ = block;
+    advertSeqBlockEnd_ = block + kAdvertSeqBlock;
+    // Write the next block before this one is used: a crash only skips numbers, never reuses one.
+    advertSeqWritable_ = writeAdvertSeqBlock(advertSeqBlockEnd_);
+    if (!advertSeqWritable_)
+        warnAdvertSeqOnce();
+}
+
+uint32_t StoreForwardPlusPlusModule::nextAdvertSeq()
+{
+    if (!advertSeqWritable_)
+        return 0;
+    if (advertSeq_ >= advertSeqBlockEnd_) {
+        const uint32_t next = advertSeqBlockEnd_;
+        if (!writeAdvertSeqBlock(next + kAdvertSeqBlock)) {
+            advertSeqWritable_ = false;
+            warnAdvertSeqOnce();
+            return 0;
+        }
+        advertSeq_ = next;
+        advertSeqBlockEnd_ = next + kAdvertSeqBlock;
+    }
+    return advertSeq_++;
+}
+
+bool StoreForwardPlusPlusModule::acceptAdvertSeq(const uint8_t *root, NodeNum peer, uint32_t seq, uint32_t nowMs)
+{
+    for (auto &record : advertSeqs_) {
+        if (record.peer != peer || memcmp(record.root, root, SFPP_HASH_SIZE) != 0)
+            continue;
+        if (clock_.elapsed(record.acceptedMs, kAdvertSeqTtlMs)) {
+            // A wiped archive after a day of silence starts again from the beginning.
+            record.seq = seq;
+            record.acceptedMs = nowMs;
+            return true;
+        }
+        if ((int32_t)(seq - record.seq) > 0) {
+            record.seq = seq;
+            record.acceptedMs = nowMs;
+            return true;
+        }
+        return false;
+    }
+    if (advertSeqs_.size() >= kAdvertSeqRecordsMax) {
+        auto oldest = advertSeqs_.begin();
+        for (auto it = advertSeqs_.begin(); it != advertSeqs_.end(); ++it)
+            if ((int32_t)(it->acceptedMs - oldest->acceptedMs) < 0)
+                oldest = it;
+        advertSeqs_.erase(oldest);
+    }
+    AdvertSeqRecord record;
+    record.peer = peer;
+    memcpy(record.root, root, SFPP_HASH_SIZE);
+    record.seq = seq;
+    record.acceptedMs = nowMs;
+    advertSeqs_.push_back(record);
+    return true;
+}
 
 #endif // has include sqlite3

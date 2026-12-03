@@ -27,6 +27,7 @@
 
 #include <deque>
 #include <string>
+#include <vector>
 
 // Store and forward ++: archives keep a channel's recent broadcast texts and reconcile them by
 // advertising a sketch of their window; a hole ledger schedules every request for what is missing.
@@ -106,7 +107,7 @@ class StoreForwardPlusPlusModule : public ProtobufModule<meshtastic_StoreForward
                                 meshtastic_PortNum port = meshtastic_PortNum_UNKNOWN_APP,
                                 SfppSendLane lane = SfppSendLane::Reply);
     void logEnum(const char *dir, const char *type, const sfppsr::Scope &scope, size_t payloadBytes, NodeNum peer, int ids,
-                 int frameIndex, int frameTotal, size_t sketchBytes = 0);
+                 int frameIndex, int frameTotal, size_t sketchBytes = 0, uint32_t advertSeq = 0);
     void handleEnumAdvert(const meshtastic_MeshPacket &mp, meshtastic_StoreForwardPlusPlus *t);
     void handleEnumRequest(const meshtastic_MeshPacket &mp, meshtastic_StoreForwardPlusPlus *t);
     void handleEnumProvide(const meshtastic_MeshPacket &mp, meshtastic_StoreForwardPlusPlus *t);
@@ -182,6 +183,30 @@ class StoreForwardPlusPlusModule : public ProtobufModule<meshtastic_StoreForward
     // The root the puller and ledger are keyed to; a change drops their pending work.
     uint8_t activeRoot_[SFPP_HASH_SIZE] = {0};
     bool haveActiveRoot_ = false;
+    // Advert replay guard: the last accepted sequence per (peer, root), verified adverts only.
+    struct AdvertSeqRecord {
+        NodeNum peer = 0;
+        uint8_t root[SFPP_HASH_SIZE] = {0};
+        uint32_t seq = 0;
+        uint32_t acceptedMs = 0;
+    };
+    static constexpr size_t kAdvertSeqRecordsMax = 32;
+    static constexpr uint32_t kAdvertSeqTtlMs = 24u * 60u * 60u * 1000u;
+    std::vector<AdvertSeqRecord> advertSeqs_;
+    uint32_t advertReplaysDropped_ = 0;
+    bool acceptAdvertSeq(const uint8_t *root, NodeNum peer, uint32_t seq, uint32_t nowMs);
+
+    // Persistent sender sequence: `next_block` in storeforwardpp.seq, one write per 256 adverts.
+    static constexpr uint32_t kAdvertSeqBlock = 256;
+    bool advertSeqWritable_ = true;
+    bool advertSeqWarned_ = false;
+    uint32_t advertSeqWarns_ = 0;
+    uint32_t advertSeq_ = 0;
+    uint32_t advertSeqBlockEnd_ = 0;
+    void warnAdvertSeqOnce();
+    void loadAdvertSeq();
+    uint32_t nextAdvertSeq();
+    bool writeAdvertSeqBlock(uint32_t block);
 };
 
 extern StoreForwardPlusPlusModule *storeForwardPlusPlusModule;
