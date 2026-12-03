@@ -8464,8 +8464,10 @@ void test_client_page_cursor_survives_the_cursor_row_being_trimmed()
     TEST_ASSERT_TRUE(execBound(dirA, "delete from channel_messages where rowid=?", cursor));
 
     std::vector<SfppStore::ObjectRow> rest = clientPage(store, root, kClientWindowS, cursor, 20, false, remaining);
-    TEST_ASSERT_EQUAL_UINT(3, rest.size()); // 6 - 2 shown - the trimmed cursor row
+    TEST_ASSERT_EQUAL_UINT(4, rest.size()); // the four rows below the cursor, not the trimmed row
     TEST_ASSERT_EQUAL_UINT32(0, remaining);
+    for (const auto &row : rest)
+        TEST_ASSERT_TRUE(row.seq < cursor);
 }
 
 void test_client_queries_never_cross_roots()
@@ -8556,9 +8558,6 @@ void test_client_window_request_serves_two_pages_newest_first()
     sendClientRequest(LEARNER_NODE, request);
     TEST_ASSERT_EQUAL_UINT(0, takeSent().size()); // queued, not sent in one burst
 
-    // An archive that is draining a client page keeps advertising.
-    TEST_ASSERT_EQUAL(meshtastic_StoreForwardPlusPlus_SFPP_message_type_ADVERT, typeOf(runProviderOnce()));
-
     ClientReply page1 = drainClientReply(20);
     TEST_ASSERT_TRUE(page1.haveDone);
     TEST_ASSERT_EQUAL_UINT32(20, page1.done.served);
@@ -8641,6 +8640,33 @@ void test_client_serve_once_defers_then_allows_one_retry()
     ClientReply retried = drainClientReply(1);
     TEST_ASSERT_EQUAL_UINT32(1, retried.done.served);
     TEST_ASSERT_EQUAL_UINT32(0, retried.done.deferred);
+}
+
+// An archive that is draining a client page keeps its advert schedule.
+void test_client_page_drain_does_not_silence_adverts()
+{
+    portduino_config.sfpp_enum_drain_ms = 100;
+    ingestProvider(25);
+    takeSent();
+    runProviderOnce();
+    takeSent();
+    Time::setTestMillis(Time::getMillis() + kServeWindowMs);
+
+    sfppsr::ClientRequest request;
+    request.requestId = 9;
+    sendClientRequest(LEARNER_NODE, request);
+    TEST_ASSERT_GREATER_THAN(0, sfppHarness(*provider).queueLength(LEARNER_NODE));
+
+    sfppHarness(*provider).advertNow();
+    myNodeInfo.my_node_num = PROVIDER_NODE;
+    testRouter->sent.clear();
+    provider->runOnce();
+    bool advertised = false;
+    for (const auto &p : takeSent())
+        if (typeOf(p) == meshtastic_StoreForwardPlusPlus_SFPP_message_type_ADVERT)
+            advertised = true;
+    TEST_ASSERT_TRUE(advertised);
+    TEST_ASSERT_GREATER_THAN(0, sfppHarness(*provider).queueLength(LEARNER_NODE)); // still draining
 }
 
 void test_malformed_client_request_gets_nothing()
@@ -8755,6 +8781,7 @@ void setup()
     RUN_TEST(test_client_specific_request_finds_one_message);
     RUN_TEST(test_client_serve_once_defers_then_allows_one_retry);
     RUN_TEST(test_malformed_client_request_gets_nothing);
+    RUN_TEST(test_client_page_drain_does_not_silence_adverts);
     RUN_TEST(test_served_item_frames_carry_the_row_auth_class);
     RUN_TEST(test_origin_flag_does_not_change_the_frame_split);
     RUN_TEST(test_missingTail1Converges);
