@@ -8392,12 +8392,136 @@ void test_item_frame_kind_is_read_before_the_queue_slot_is_freed()
     TEST_ASSERT_EQUAL_UINT(0, sfppHarness(*provider).queueLength(LEARNER_NODE));
 }
 
+// --- per-peer serve deficit ---
+
+std::vector<NodeNum> drainItemSenders(uint32_t count, uint32_t maxTicks = 60)
+{
+    std::vector<NodeNum> senders;
+    for (uint32_t tick = 0; tick < maxTicks && senders.size() < count; tick++)
+        for (const auto &out : drainProviderOne(100))
+            if (typeOf(out) == meshtastic_StoreForwardPlusPlus_SFPP_message_type_ITEM_FRAME)
+                senders.push_back(out.to);
+    return senders;
+}
+
+void requestListingFrom(NodeNum peer)
+{
+    meshtastic_StoreForwardPlusPlus req;
+    TEST_ASSERT_TRUE(sfppsr::buildEnumRequest(req));
+    meshtastic_MeshPacket p = meshtastic_MeshPacket_init_zero;
+    p.from = peer;
+    p.to = PROVIDER_NODE;
+    p.channel = 0;
+    p.which_payload_variant = meshtastic_MeshPacket_decoded_tag;
+    p.decoded.portnum = meshtastic_PortNum_STORE_FORWARD_PLUSPLUS_APP;
+    p.decoded.payload.size =
+        pb_encode_to_bytes(p.decoded.payload.bytes, sizeof(p.decoded.payload.bytes), &meshtastic_StoreForwardPlusPlus_msg, &req);
+    TEST_ASSERT_TRUE(deliver(provider, PROVIDER_NODE, p));
+}
+
+void primeServeWindow()
+{
+    portduino_config.sfpp_enum_drain_ms = 100;
+    takeSent();
+    runProviderOnce();
+    takeSent();
+    Time::setTestMillis(Time::getMillis() + kServeWindowMs);
+}
+
+// A lone requester may use the whole reply lane; no fixed per-peer cap.
+void test_a_lone_requester_can_use_the_whole_reply_lane()
+{
+    ingestProvider(40);
+    std::vector<pinsketch::Element> ids;
+    TEST_ASSERT_TRUE(readShortIds(dirA, kBucket, ids));
+    primeServeWindow();
+    requestItemsFrom(LEARNER_NODE, std::vector<pinsketch::Element>(ids.begin(), ids.begin() + 30));
+    std::vector<NodeNum> senders = drainItemSenders(kServeReplyFrames + 1, 60);
+    TEST_ASSERT_EQUAL_UINT(kServeReplyFrames, senders.size());
+    for (NodeNum to : senders)
+        TEST_ASSERT_EQUAL_UINT32(LEARNER_NODE, to);
+}
+
+// A requester that joins after the first has taken a few frames gets the next turns.
+void test_a_late_requester_gets_the_next_frames()
+{
+    ingestProvider(40);
+    std::vector<pinsketch::Element> ids;
+    TEST_ASSERT_TRUE(readShortIds(dirA, kBucket, ids));
+    primeServeWindow();
+    requestItemsFrom(LEARNER_NODE, std::vector<pinsketch::Element>(ids.begin(), ids.begin() + 30));
+    std::vector<NodeNum> first = drainItemSenders(5);
+    TEST_ASSERT_EQUAL_UINT(5, first.size());
+
+    requestItemsFrom(LEARNER2_NODE, std::vector<pinsketch::Element>(ids.begin() + 30, ids.end()));
+    std::vector<NodeNum> next = drainItemSenders(3);
+    TEST_ASSERT_EQUAL_UINT(3, next.size());
+    for (NodeNum to : next)
+        TEST_ASSERT_EQUAL_UINT32(LEARNER2_NODE, to); // RED with plain round-robin: the first goes to A
+}
+
+// The ahead peer waits until the waiting peer is within the burst of it.
+void test_a_peer_ahead_of_the_waiting_minimum_is_deferred()
+{
+    ingestProvider(40);
+    std::vector<pinsketch::Element> ids;
+    TEST_ASSERT_TRUE(readShortIds(dirA, kBucket, ids));
+    primeServeWindow();
+    requestItemsFrom(LEARNER_NODE, std::vector<pinsketch::Element>(ids.begin(), ids.begin() + 30));
+    TEST_ASSERT_EQUAL_UINT(5, drainItemSenders(5).size());
+
+    requestItemsFrom(LEARNER2_NODE, std::vector<pinsketch::Element>(ids.begin() + 30, ids.end()));
+    std::vector<NodeNum> next = drainItemSenders(5);
+    TEST_ASSERT_EQUAL_UINT(5, next.size());
+    for (size_t i = 0; i < 4; i++)
+        TEST_ASSERT_EQUAL_UINT32(LEARNER2_NODE, next[i]); // B catches up to A - kBurst (4)
+    TEST_ASSERT_EQUAL_UINT32(LEARNER_NODE, next[4]);      // then the ahead peer sends again
+}
+
+// Two equal requesters still alternate; the deficit must not starve either.
+void test_two_equal_requesters_still_alternate()
+{
+    ingestProvider(40);
+    std::vector<pinsketch::Element> ids;
+    TEST_ASSERT_TRUE(readShortIds(dirA, kBucket, ids));
+    primeServeWindow();
+    requestItemsFrom(LEARNER_NODE, std::vector<pinsketch::Element>(ids.begin(), ids.begin() + 10));
+    requestItemsFrom(LEARNER2_NODE, std::vector<pinsketch::Element>(ids.begin() + 10, ids.begin() + 20));
+    std::vector<NodeNum> next = drainItemSenders(6);
+    TEST_ASSERT_EQUAL_UINT(6, next.size());
+    for (size_t i = 0; i < next.size(); i++) {
+        const NodeNum expected = (i % 2 == 0) ? LEARNER_NODE : LEARNER2_NODE;
+        TEST_ASSERT_EQUAL_UINT32(expected, next[i]);
+    }
+}
+
+// A waiting listing page is not held by the item deficit.
+void test_a_waiting_listing_is_not_blocked_by_the_item_deficit()
+{
+    ingestProvider(40);
+    std::vector<pinsketch::Element> ids;
+    TEST_ASSERT_TRUE(readShortIds(dirA, kBucket, ids));
+    primeServeWindow();
+    requestItemsFrom(LEARNER_NODE, std::vector<pinsketch::Element>(ids.begin(), ids.begin() + 30));
+    TEST_ASSERT_EQUAL_UINT(5, drainItemSenders(5).size());
+
+    requestListingFrom(LEARNER2_NODE);
+    std::vector<meshtastic_MeshPacket> sent = drainProviderOne(100);
+    TEST_ASSERT_EQUAL_UINT(1, sent.size());
+    TEST_ASSERT_EQUAL(meshtastic_StoreForwardPlusPlus_SFPP_message_type_ENUM_PROVIDE, typeOf(sent[0]));
+}
+
 void setup()
 {
     initializeTestEnvironment();
 
     UNITY_BEGIN();
     RUN_TEST(test_matchingAdvertSendsNothing);
+    RUN_TEST(test_a_lone_requester_can_use_the_whole_reply_lane);
+    RUN_TEST(test_a_late_requester_gets_the_next_frames);
+    RUN_TEST(test_a_peer_ahead_of_the_waiting_minimum_is_deferred);
+    RUN_TEST(test_two_equal_requesters_still_alternate);
+    RUN_TEST(test_a_waiting_listing_is_not_blocked_by_the_item_deficit);
     RUN_TEST(test_item_frame_kind_is_read_before_the_queue_slot_is_freed);
     RUN_TEST(test_missingTail1Converges);
     RUN_TEST(test_missingTail4Converges);
