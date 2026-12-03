@@ -120,6 +120,10 @@ uint32_t HoleLedger::backoffMs(uint16_t attempts)
     if (jitterState_ == 0 || delay == 0)
         return delay;
     const uint32_t span = delay / 4;
+    // At the floor there is no room below: spread the whole band upward, or every seed whose offset
+    // landed in the lower half would come back as exactly the base and retry in lockstep.
+    if (delay == baseBackoffMs_)
+        return std::min(delay + nextJitter() % (span + 1), maxBackoffMs_);
     const uint32_t offset = nextJitter() % (2 * span + 1);
     return (uint32_t)std::clamp<int64_t>((int64_t)delay + offset - span, baseBackoffMs_, maxBackoffMs_);
 }

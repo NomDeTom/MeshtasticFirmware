@@ -3768,6 +3768,42 @@ void test_retry_jitter_is_seeded_and_bounded()
     }
 }
 
+// The default ledger's first retry lifts off the floor for consecutive seeds: a band clamped at
+// the base returned the base for both, which the small backoff ranges in the other cases hid.
+void test_first_retry_jitter_lifts_off_the_default_floor()
+{
+    auto firstRetry = [](uint32_t seed) {
+        sfppledger::HoleLedger ledger(8);
+        ledger.setJitterSeed(seed);
+        ledger.noteHole(kLedgerRoot, 7, LEARNER_NODE, 0, 0);
+        sfppledger::DueRequest due;
+        TEST_ASSERT_TRUE(ledger.nextDue(0, due));
+        ledger.failed(kLedgerRoot, 7, 0);
+        return ledger.find(kLedgerRoot, 7)->nextRetryMs;
+    };
+
+    const uint32_t a = firstRetry(1);
+    const uint32_t b = firstRetry(2);
+    TEST_ASSERT_TRUE(a >= sfppledger::HoleLedger::kBaseBackoffMs && a <= sfppledger::HoleLedger::kMaxBackoffMs);
+    TEST_ASSERT_TRUE(b >= sfppledger::HoleLedger::kBaseBackoffMs && b <= sfppledger::HoleLedger::kMaxBackoffMs);
+    TEST_ASSERT_TRUE(a != b);
+}
+
+// A directly constructed ledger keeps the deterministic seed 0: two first retries are the base.
+void test_a_direct_ledger_keeps_the_deterministic_default_seed()
+{
+    auto firstRetry = [] {
+        sfppledger::HoleLedger ledger(8, 1000, 4000);
+        ledger.noteHole(kLedgerRoot, 7, LEARNER_NODE, 0, 0);
+        sfppledger::DueRequest due;
+        TEST_ASSERT_TRUE(ledger.nextDue(0, due));
+        ledger.failed(kLedgerRoot, 7, 0);
+        return ledger.find(kLedgerRoot, 7)->nextRetryMs;
+    };
+    TEST_ASSERT_EQUAL_UINT32(1000, firstRetry());
+    TEST_ASSERT_EQUAL_UINT32(1000, firstRetry());
+}
+
 // A new source is added without touching the backoff; noting a hole never sends anything.
 void test_advert_adds_a_source_without_resetting_backoff()
 {
@@ -8567,6 +8603,8 @@ void setup()
     RUN_TEST(test_recent_replies_are_bounded_per_peer);
     RUN_TEST(test_module_retry_jitter_follows_the_node_number);
     RUN_TEST(test_retry_jitter_is_seeded_and_bounded);
+    RUN_TEST(test_first_retry_jitter_lifts_off_the_default_floor);
+    RUN_TEST(test_a_direct_ledger_keeps_the_deterministic_default_seed);
     RUN_TEST(test_advert_adds_a_source_without_resetting_backoff);
     RUN_TEST(test_one_request_in_flight_per_hole);
     RUN_TEST(test_ledger_bounds_evict_quarantined_first);
