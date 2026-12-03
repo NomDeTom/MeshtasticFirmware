@@ -832,7 +832,8 @@ void StoreForwardPlusPlusModule::handleClientRequest(const meshtastic_MeshPacket
         const SfppStore::RowAge storedAge = store_.rowAge(row.time);
         const uint32_t heardAgo = storedAge.age > UINT32_MAX - row.time.margin ? UINT32_MAX : storedAge.age + row.time.margin;
         std::vector<meshtastic_StoreForwardPlusPlus> frames;
-        if (!sfppframe::split(row.cipher.data(), row.cipher.size(), row.to, row.from, row.id, heardAgo, false, frames,
+        const bool originVerified = row.authClass == SfppStore::AuthVerified;
+        if (!sfppframe::split(row.cipher.data(), row.cipher.size(), row.to, row.from, row.id, heardAgo, originVerified, frames,
                               sfppWireLimits()))
             continue; // cannot split: leave it for a later request
         server_.noteServed(root, row.shortId, 0, mp.from);
