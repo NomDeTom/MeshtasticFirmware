@@ -51,15 +51,14 @@ SfppStore::~SfppStore()
 void SfppStore::closeStore()
 {
     sqlite3_stmt **statements[] = {
-        &canon_insert_stmt,      &identityCanonStmt,    &replaceCanonCopyStmt,    &checkDupMessageHash,
-        &addRootToMappingsStmt,  &getFullRootHashStmt,  &canonTimeRowsStmt,       &deleteCanonRowidStmt,
-        &windowSummaryStmt,      &windowIdsStmt,        &countCanonObjectsStmt,   &windowObjectByShortIdStmt,
-        &deleteCanonStmt,        &unindexedObjectsStmt, &setObjectIndexStmt,      &timeStateReadStmt,
-        &timeStateWriteStmt,     &restampChannelStmt,   &updateChannelTimeStmt,   &canonObjectRowsStmt,
-        &canonStateByHashStmt,   &authStatsStmt,        &settledInsertStmt,       &settledDeleteKeyStmt,
-        &settledDeleteRowidStmt, &settledLoadStmt,      &cipherForHashStmt,       &holesInsertStmt,
-        &holesDeleteStmt,        &holesDeleteRowidStmt, &holesLoadStmt,           &holeSourcesDeleteStmt,
-        &holeSourceInsertStmt,   &holeSourcesLoadStmt,  &maintenanceTimeRowsStmt,
+        &canon_insert_stmt,     &identityCanonStmt,         &replaceCanonCopyStmt, &checkDupMessageHash,   &addRootToMappingsStmt,
+        &getFullRootHashStmt,   &canonTimeRowsStmt,         &deleteCanonRowidStmt, &windowSummaryStmt,     &windowIdsStmt,
+        &countCanonObjectsStmt, &windowObjectByShortIdStmt, &pageObjectRowsStmt,   &objectByFromIdStmt,    &deleteCanonStmt,
+        &unindexedObjectsStmt,  &setObjectIndexStmt,        &timeStateReadStmt,    &timeStateWriteStmt,    &restampChannelStmt,
+        &updateChannelTimeStmt, &canonObjectRowsStmt,       &canonStateByHashStmt, &authStatsStmt,         &settledInsertStmt,
+        &settledDeleteKeyStmt,  &settledDeleteRowidStmt,    &settledLoadStmt,      &cipherForHashStmt,     &holesInsertStmt,
+        &holesDeleteStmt,       &holesDeleteRowidStmt,      &holesLoadStmt,        &holeSourcesDeleteStmt, &holeSourceInsertStmt,
+        &holeSourcesLoadStmt,   &maintenanceTimeRowsStmt,
     };
     for (sqlite3_stmt **stmt : statements) {
         if (*stmt)
@@ -290,6 +289,17 @@ bool SfppStore::openStore(const uint8_t *derivedRoot, bool haveDerived)
     if (!ok)
         return failOpen("cannot create the tables");
 
+    // A specific client request looks up one message by its (from, packet id) without knowing `to`.
+    res = sqlite3_exec(ppDb, "CREATE INDEX IF NOT EXISTS idx_channel_messages_from_id ON channel_messages(sender, packet_id);",
+                       NULL, NULL, &err);
+    if (res != SQLITE_OK) {
+        LOG_ERROR("Failed to create the from/id index: %s", sqlite3_errmsg(ppDb));
+        ok = false;
+    }
+    if (err != nullptr)
+        LOG_ERROR("%s", err);
+    sqlite3_free(err);
+
     // Every statement is prepared once here; one that fails would make its every later use a silent no-op.
     auto prepare = [&](const char *sql, sqlite3_stmt **stmt) {
         if (sqlite3_prepare_v2(ppDb, sql, -1, stmt, NULL) != SQLITE_OK) {
@@ -331,6 +341,17 @@ bool SfppStore::openStore(const uint8_t *derivedRoot, bool haveDerived)
     prepare("select destination, sender, packet_id, encrypted_bytes, rx_time, time_basis, boot_id, \
         age_margin, auth_class, auth_state from channel_messages where substr(root_hash,1,?)=? and short_id=?;",
             &windowObjectByShortIdStmt);
+
+    // Newest first; the rowid cursor is the oldest row a previous page served (0 is the first page).
+    prepare("select rowid, destination, sender, packet_id, short_id, encrypted_bytes, rx_time, time_basis, \
+        boot_id, age_margin, auth_class, auth_state from channel_messages where substr(root_hash,1,?)=? and rowid < ? \
+        order by rowid desc;",
+            &pageObjectRowsStmt);
+
+    prepare("select rowid, destination, sender, packet_id, short_id, encrypted_bytes, rx_time, time_basis, \
+        boot_id, age_margin, auth_class, auth_state from channel_messages where substr(root_hash,1,?)=? and sender=? \
+        and packet_id=? order by rowid desc limit 1;",
+            &objectByFromIdStmt);
 
     prepare("delete from channel_messages where message_hash=?;", &deleteCanonStmt);
 

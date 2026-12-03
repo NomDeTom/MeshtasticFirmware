@@ -84,6 +84,8 @@ class SfppStore : public sfppledger::LedgerStore
         uint32_t to;
         uint32_t from;
         uint32_t id;
+        uint32_t shortId = 0;
+        uint32_t seq = 0; // sqlite rowid: the newest-first page cursor
         RowTime time;
         std::vector<uint8_t> cipher;
         uint8_t authClass = AuthUnsigned;
@@ -159,6 +161,14 @@ class SfppStore : public sfppledger::LedgerStore
     bool canonState(const uint8_t *hash, size_t hash_len, uint8_t &state) const;
     std::vector<ObjectRow> collectWindowObjectsByShortId(const uint8_t *root_hash, size_t root_hash_len, pinsketch::Element id,
                                                          uint32_t windowS, uint32_t marginS);
+    // A newest-first client page: servable rows younger than sinceS, below the rowid cursor when it is
+    // nonzero, up to limit, then the count of matching rows still beyond the page. Held rows are
+    // withheld when withholdHeld is set.
+    bool pageWindowObjects(const uint8_t *root_hash, size_t root_hash_len, uint32_t sinceS, uint32_t cursor, uint32_t limit,
+                           bool withholdHeld, std::vector<ObjectRow> &out, uint32_t &remaining);
+    // The newest stored object for one (from, packet id), within the window; false when not held.
+    bool findWindowObjectByFromId(const uint8_t *root_hash, size_t root_hash_len, uint32_t from, uint32_t id, uint32_t windowS,
+                                  bool withholdHeld, ObjectRow &out);
 
     bool isInDB(const uint8_t *, size_t);
     bool lookUpFullRootHash(uint8_t *partial_root_hash, size_t partial_root_hash_len, uint8_t *full_root_hash);
@@ -241,6 +251,8 @@ class SfppStore : public sfppledger::LedgerStore
     sqlite3_stmt *windowIdsStmt = nullptr;
     sqlite3_stmt *countCanonObjectsStmt = nullptr;
     sqlite3_stmt *windowObjectByShortIdStmt = nullptr;
+    sqlite3_stmt *pageObjectRowsStmt = nullptr;
+    sqlite3_stmt *objectByFromIdStmt = nullptr;
     sqlite3_stmt *deleteCanonStmt = nullptr;
     sqlite3_stmt *unindexedObjectsStmt = nullptr;
     sqlite3_stmt *setObjectIndexStmt = nullptr;
