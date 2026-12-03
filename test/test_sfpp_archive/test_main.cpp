@@ -2127,6 +2127,21 @@ void test_store_size_counts_rows_not_just_the_window()
     TEST_ASSERT_EQUAL_UINT32(4, testSfpp->testStore().countCanonObjects(root.data(), root.size()));
 }
 
+// The scratch table has no channel-hash column; the lookup must not return an uninitialised member.
+void test_scratch_lookup_leaves_channel_hash_zero()
+{
+    testSfpp->runOnce(); // derive the channel root the scratch row is filed under
+    uint8_t cipher[4] = {0x11, 0x22, 0x33, 0x44};
+    uint8_t hash[SFPP_HASH_SIZE];
+    for (size_t i = 0; i < SFPP_HASH_SIZE; i++)
+        hash[i] = (uint8_t)(0xA0 + i);
+    insertScratchRow(NODENUM_BROADCAST, REMOTE_NODE, 0x5151, cipher, sizeof(cipher), hash);
+
+    SfppStore::stored_object lo = testSfpp->testStore().getFromScratch(hash, SFPP_HASH_SIZE);
+    TEST_ASSERT_EQUAL_UINT32(0x5151, lo.id);
+    TEST_ASSERT_EQUAL_UINT8(0, lo.channel_hash);
+}
+
 void loop() {}
 
 void setup()
@@ -2185,6 +2200,7 @@ void setup()
     RUN_TEST(test_window_summary_stops_at_window_and_margin);
     RUN_TEST(test_window_ids_match_the_summary);
     RUN_TEST(test_store_size_counts_rows_not_just_the_window);
+    RUN_TEST(test_scratch_lookup_leaves_channel_hash_zero);
     UNITY_END();
 }
 

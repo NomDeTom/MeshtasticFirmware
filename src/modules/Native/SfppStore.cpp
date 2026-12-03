@@ -1006,7 +1006,7 @@ void SfppStore::updatePayload(uint8_t *message_hash_bytes, size_t message_hash_l
 
 SfppStore::stored_object SfppStore::getFromScratch(uint8_t *message_hash_bytes, size_t hash_len)
 {
-    stored_object lo;
+    stored_object lo{};
 
     sqlite3_bind_int(fromScratchByHashStmt, 1, hash_len);
     sqlite3_bind_blob(fromScratchByHashStmt, 2, message_hash_bytes, hash_len, NULL);
