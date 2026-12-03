@@ -8579,6 +8579,7 @@ void test_client_window_request_serves_two_pages_newest_first()
     TEST_ASSERT_EQUAL_UINT32(0, page2.done.remaining);
     TEST_ASSERT_EQUAL_UINT32(0, page2.done.cursor);
     TEST_ASSERT_EQUAL_UINT(5, page2.frames.size());
+    TEST_ASSERT_LESS_OR_EQUAL_UINT32(kServeWindowFrames, sfppHarness(*provider).serveWindowUsed());
 }
 
 void test_client_specific_request_finds_one_message()
