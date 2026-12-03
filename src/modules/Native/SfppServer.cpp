@@ -16,6 +16,9 @@ static constexpr uint8_t kAdmissionsPerPeer = 8;
 static constexpr uint32_t kAdmissionWindowMs = kServeWindowMs;
 static constexpr size_t kEnumAdmissionsMax = 256;
 
+// How far a peer may run ahead of the least-served waiting requester before it yields.
+static constexpr uint8_t kPerPeerServeBurst = 1;
+
 SfppServer::SfppServer(const SfppClock &clock, SendFn send) : clock_(clock), send_(std::move(send)) {}
 
 bool SfppServer::budgetAvailable(SfppSendLane lane)
@@ -53,6 +56,7 @@ SfppServer::RequesterShare &SfppServer::shareFor(NodeNum to, uint32_t nowMs)
         if (share.windowStartMs == 0 || clock_.elapsed(share.windowStartMs, kServeWindowMs)) {
             share.windowStartMs = nowMs;
             share.sentInWindow = 0;
+            share.itemsInWindow = 0;
         }
         return share;
     }
@@ -308,6 +312,26 @@ bool SfppServer::drainOne(uint32_t nowMs)
         const EnumOutgoing &out = requester.queue.front();
         const bool itemFrame = out.id != 0; // out dangles once the queue pops it
         RequesterShare &share = shareFor(requester.to, nowMs);
+        // The peer ahead of the least-served waiting peer yields until the others catch up to
+        // within the burst. A lone requester has no such bound and may use the whole reply lane.
+        if (itemFrame && active > 1) {
+            uint32_t minItems = UINT32_MAX;
+            for (const auto &other : txQueues_) {
+                if (other.queue.empty())
+                    continue;
+                uint32_t items = 0;
+                for (const auto &otherShare : requesterShares_)
+                    if (otherShare.to == other.to)
+                        items = (otherShare.windowStartMs == 0 || clock_.elapsed(otherShare.windowStartMs, kServeWindowMs))
+                                    ? 0
+                                    : otherShare.itemsInWindow;
+                minItems = std::min<uint32_t>(minItems, items);
+            }
+            if (minItems != UINT32_MAX && share.itemsInWindow > minItems + kPerPeerServeBurst) {
+                deferred = true; // let the waiting peers catch up first
+                continue;
+            }
+        }
         if (share.sentInWindow >= (fairShare == 0 ? 1 : fairShare)) {
             deferred = true;
             continue;
@@ -321,6 +345,8 @@ bool SfppServer::drainOne(uint32_t nowMs)
         if (outcome == SfppSendOutcome::Sent) {
             requester.queue.pop_front();
             share.sentInWindow++;
+            if (itemFrame)
+                share.itemsInWindow++;
             requester.lastUsedMs = nowMs; // a draining queue is alive however long the drain takes
         } else if (outcome == SfppSendOutcome::Dropped) {
             requester.queue.pop_front(); // it can never go out; retrying would block the queue

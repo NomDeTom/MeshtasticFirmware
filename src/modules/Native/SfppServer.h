@@ -109,6 +109,7 @@ class SfppServer
         NodeNum to = 0;
         uint32_t windowStartMs = 0;
         uint8_t sentInWindow = 0;
+        uint8_t itemsInWindow = 0; // item frames only, for the per-peer deficit
     };
     struct EnumAdmission {
         NodeNum peer;
