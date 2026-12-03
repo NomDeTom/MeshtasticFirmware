@@ -21,7 +21,7 @@
 
 // Every SF++ send spends one rolling archive budget. A lane reserves a share of the window so a
 // serve backlog cannot starve control traffic; a client lane and a text-first rule extend this shape.
-enum class SfppSendLane : uint8_t { Advert = 0, Reply = 1, Request = 2, Count = 3 };
+enum class SfppSendLane : uint8_t { Advert = 0, Reply = 1, Request = 2, Client = 3, Count = 4 };
 
 // Sent went on air; Dropped never will; Refused may go later.
 enum class SfppSendOutcome : uint8_t { Sent, Dropped, Refused };
@@ -34,7 +34,14 @@ static constexpr uint8_t kServeWindowFrames = 30;
 // so a serve backlog cannot starve control traffic.
 static constexpr uint8_t kAdvertLaneFrames = 10;
 static constexpr uint8_t kServeReplyFrames = kServeWindowFrames - kAdvertLaneFrames;
-static constexpr uint8_t kSfppLaneCaps[(size_t)SfppSendLane::Count] = {kAdvertLaneFrames, kServeReplyFrames, kServeReplyFrames};
+// A client page may take the whole reply lane, but not the advert reserve.
+static constexpr uint8_t kClientLaneFrames = kServeWindowFrames - kAdvertLaneFrames;
+// A page carries the plan's default cap of 20 objects whatever the app asks for.
+static constexpr uint8_t kClientPageCap = 20;
+// Ask again after this when the requester table or admission is full.
+static constexpr uint32_t kClientBusyRetryS = 60;
+static constexpr uint8_t kSfppLaneCaps[(size_t)SfppSendLane::Count] = {kAdvertLaneFrames, kServeReplyFrames, kServeReplyFrames,
+                                                                       kClientLaneFrames};
 // Per-requester fair-share records kept for the window, enough for every slot plus retries.
 static constexpr size_t kRequesterSharesMax = 64;
 

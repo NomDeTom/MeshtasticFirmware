@@ -112,6 +112,8 @@ class StoreForwardPlusPlusModule : public ProtobufModule<meshtastic_StoreForward
     void handleEnumProvide(const meshtastic_MeshPacket &mp, meshtastic_StoreForwardPlusPlus *t);
     void handleAdvertRequest(const meshtastic_MeshPacket &mp, meshtastic_StoreForwardPlusPlus *t);
     void handleItemRequest(const meshtastic_MeshPacket &mp, meshtastic_StoreForwardPlusPlus *t);
+    // A phone client asks for a page of its window or one specific message.
+    void handleClientRequest(const meshtastic_MeshPacket &mp, meshtastic_StoreForwardPlusPlus *t);
     // Tell a requester its window cannot be listed in one request instead of cutting the pages.
     void signalListingTooLarge(const meshtastic_MeshPacket &mp, const uint8_t *root, const sfppsr::Scope &scope);
     void handleItemFrame(const meshtastic_MeshPacket &mp, meshtastic_StoreForwardPlusPlus *t);

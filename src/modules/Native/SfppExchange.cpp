@@ -775,6 +775,110 @@ void StoreForwardPlusPlusModule::handleItemRequest(const meshtastic_MeshPacket &
         setIntervalFromNow(kWakeSoonMs); // the first frame goes on the next tick, not after a full drain interval
 }
 
+void StoreForwardPlusPlusModule::handleClientRequest(const meshtastic_MeshPacket &mp, meshtastic_StoreForwardPlusPlus *t)
+{
+    if ((!sfppmode::transmits(portduino_config.sfpp_mode)) || mp.to != nodeDB->getNodeNum())
+        return; // a client request only goes to the archive it names
+
+    sfppsr::ClientRequest request;
+    if (!sfppsr::parseClientRequest(*t, request))
+        return; // malformed: answer nothing
+
+    uint8_t root[SFPP_HASH_SIZE] = {0};
+    if (!rootForPacket(mp, root))
+        return;
+
+    const uint32_t windowS = configuredWindowHours() * 60 * 60;
+    const bool withholdHeld = sfppStrictPolicy() && peerState_.signatureOverhead(mp.from) != 0;
+    const uint32_t sinceS = request.sinceS == 0 ? windowS : std::min(request.sinceS, windowS);
+    uint32_t limit = request.maxItems == 0 ? kClientPageCap : std::min<uint32_t>(request.maxItems, kClientPageCap);
+    if (limit == 0)
+        limit = kClientPageCap;
+
+    server_.noteActivity(mp.from);
+    sfppsr::Scope scope;
+    copyScopeRoot(root, SFPP_HASH_SIZE, scope, sfppsr::kWholeSetBucket);
+
+    std::vector<SfppStore::ObjectRow> rows;
+    uint32_t remaining = 0;
+    if (request.specific) {
+        SfppStore::ObjectRow row;
+        if (store_.findWindowObjectByFromId(root, SFPP_HASH_SIZE, request.from, request.id, windowS, withholdHeld, row))
+            rows.push_back(std::move(row));
+    } else {
+        store_.pageWindowObjects(root, SFPP_HASH_SIZE, sinceS, request.cursor, limit, withholdHeld, rows, remaining);
+    }
+
+    struct PendingPageItem {
+        std::vector<meshtastic_StoreForwardPlusPlus> frames;
+        pinsketch::Element id;
+    };
+    std::vector<PendingPageItem> pending;
+    uint32_t served = 0;
+    uint32_t deferred = 0;
+    uint32_t oldestServedSeq = 0;
+    for (const auto &row : rows) {
+        if (row.cipher.empty() || row.shortId == 0)
+            continue;
+        if (server_.hasQueued(mp.from, row.shortId)) {
+            served++; // already queued for this requester; do not duplicate it
+            oldestServedSeq = row.seq;
+            continue;
+        }
+        if (server_.servedToAnother(root, row.shortId, 0, mp.from, portduino_config.sfpp_serve_cooldown_s)) {
+            deferred++; // serve-once: it was already sent to another requester
+            continue;
+        }
+        const SfppStore::RowAge storedAge = store_.rowAge(row.time);
+        const uint32_t heardAgo = storedAge.age > UINT32_MAX - row.time.margin ? UINT32_MAX : storedAge.age + row.time.margin;
+        std::vector<meshtastic_StoreForwardPlusPlus> frames;
+        if (!sfppframe::split(row.cipher.data(), row.cipher.size(), row.to, row.from, row.id, heardAgo, false, frames,
+                              sfppWireLimits()))
+            continue; // cannot split: leave it for a later request
+        server_.noteServed(root, row.shortId, 0, mp.from);
+        pending.push_back({std::move(frames), row.shortId});
+        served++;
+        oldestServedSeq = row.seq;
+    }
+
+    sfppsr::RequestDone reply;
+    reply.requestId = request.requestId;
+    reply.served = served;
+    reply.deferred = deferred;
+    reply.remaining = request.specific ? 0 : remaining;
+    if (request.specific || remaining == 0)
+        reply.cursor = 0;
+    else if (oldestServedSeq != 0)
+        reply.cursor = oldestServedSeq; // newest-first: continue below the oldest object served
+    else
+        reply.cursor = request.cursor; // every object was deferred; keep the cursor and ask again
+    reply.retryAfterS = deferred > 0 ? portduino_config.sfpp_serve_cooldown_s : 0;
+
+    meshtastic_StoreForwardPlusPlus done;
+    if (!sfppsr::buildRequestDone(reply, done))
+        return;
+
+    // The answer goes first, then the page's item frames, all in the client lane on the request's port.
+    if (server_.queue({done}, mp.from, mp.from, scope, "request_done", 0, mp.decoded.portnum, 0, SfppSendLane::Client) !=
+        SfppServer::QueueResult::Queued) {
+        // Busy: a retry hint and nothing queued.
+        sfppsr::RequestDone busy;
+        busy.requestId = request.requestId;
+        busy.retryAfterS = kClientBusyRetryS;
+        meshtastic_StoreForwardPlusPlus busyMsg;
+        if (sfppsr::buildRequestDone(busy, busyMsg))
+            sendEnumMessage(busyMsg, mp.from, "request_done", scope, 0, mp.decoded.portnum, SfppSendLane::Client);
+        return;
+    }
+    for (auto &item : pending) {
+        if (server_.queue(item.frames, mp.from, mp.from, scope, "item_frame", item.id, mp.decoded.portnum, 0,
+                          SfppSendLane::Client) != SfppServer::QueueResult::Queued)
+            break; // the queue is full: the rest waits for the next request
+    }
+    if (server_.anyPending())
+        setIntervalFromNow(kWakeSoonMs); // the answer goes on the next tick, not after a full drain interval
+}
+
 void StoreForwardPlusPlusModule::handleNotHeld(const meshtastic_MeshPacket &mp, meshtastic_StoreForwardPlusPlus *t)
 {
     if (mp.to != nodeDB->getNodeNum())

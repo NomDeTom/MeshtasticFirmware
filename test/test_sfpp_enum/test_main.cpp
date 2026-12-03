@@ -7638,7 +7638,7 @@ void test_client_request_done_is_not_a_legacy_refusal()
     TEST_ASSERT_EQUAL(meshtastic_StoreForwardPlusPlus_SFPP_message_type_ENUM_REQUEST, decodeSfpp(request[0]).sfpp_message_type);
     TEST_ASSERT_EQUAL_UINT(1, sfppHarness(*learner).pullsInFlight());
 
-    meshtastic_StoreForwardPlusPlus done = meshtastic_StoreForwardPlusPlus_init_default;
+    meshtastic_StoreForwardPlusPlus done = {};
     done.sfpp_message_type = meshtastic_StoreForwardPlusPlus_SFPP_message_type_REQUEST_DONE;
     done.request_id = 1;
     meshtastic_MeshPacket mp = meshtastic_MeshPacket_init_zero;
@@ -8368,6 +8368,353 @@ void test_clock_change_triggers_a_maintenance_pass()
     setenv("PATH", savedPath.c_str(), 1);
 }
 
+// --- client request store queries ---
+
+constexpr uint32_t kClientWindowS = 24 * 60 * 60;
+
+std::vector<SfppStore::ObjectRow> clientPage(SfppStore &store, const uint8_t *root, uint32_t sinceS, uint32_t cursor,
+                                             uint32_t limit, bool withhold, uint32_t &remaining)
+{
+    std::vector<SfppStore::ObjectRow> rows;
+    remaining = 0;
+    store.pageWindowObjects(root, SFPP_HASH_SIZE, sinceS, cursor, limit, withhold, rows, remaining);
+    return rows;
+}
+
+void test_client_page_is_newest_first_and_survives_inserts_between_pages()
+{
+    for (uint32_t i = 0; i < 45; i++)
+        ingestAtAge(provider, PROVIDER_NODE, SENDER_NODE, BASE_ID + i, "page row", 600 + i);
+    uint8_t root[SFPP_HASH_SIZE];
+    TEST_ASSERT_TRUE(readRoot(dirA, root));
+    SfppStore &store = sfppHarness(*provider).store();
+
+    uint32_t remaining = 0;
+    std::vector<SfppStore::ObjectRow> first = clientPage(store, root, kClientWindowS, 0, 20, false, remaining);
+    TEST_ASSERT_EQUAL_UINT(20, first.size());
+    TEST_ASSERT_EQUAL_UINT32(25, remaining);
+    for (size_t i = 1; i < first.size(); i++)
+        TEST_ASSERT_TRUE(first[i - 1].seq > first[i].seq); // newest first
+    const uint32_t cursor = first.back().seq;
+
+    // Newer rows inserted after the first page sit above the cursor and must not appear on page two.
+    for (uint32_t i = 0; i < 3; i++)
+        ingestAtAge(provider, PROVIDER_NODE, SENDER_NODE, BASE_ID + 100 + i, "newer row", 300);
+    std::vector<SfppStore::ObjectRow> second = clientPage(store, root, kClientWindowS, cursor, 20, false, remaining);
+    TEST_ASSERT_EQUAL_UINT(20, second.size());
+    TEST_ASSERT_EQUAL_UINT32(5, remaining);
+    for (const auto &row : second)
+        TEST_ASSERT_TRUE(row.id < BASE_ID + 100);
+
+    std::vector<SfppStore::ObjectRow> third = clientPage(store, root, kClientWindowS, second.back().seq, 20, false, remaining);
+    TEST_ASSERT_EQUAL_UINT(5, third.size());
+    TEST_ASSERT_EQUAL_UINT32(0, remaining);
+}
+
+void test_client_page_honours_the_since_bound()
+{
+    ingestAtAge(provider, PROVIDER_NODE, SENDER_NODE, BASE_ID + 1, "young", 100);
+    ingestAtAge(provider, PROVIDER_NODE, SENDER_NODE, BASE_ID + 2, "middle", 500);
+    ingestAtAge(provider, PROVIDER_NODE, SENDER_NODE, BASE_ID + 3, "old", 2000);
+    uint8_t root[SFPP_HASH_SIZE];
+    TEST_ASSERT_TRUE(readRoot(dirA, root));
+
+    uint32_t remaining = 0;
+    std::vector<SfppStore::ObjectRow> rows = clientPage(sfppHarness(*provider).store(), root, 1000, 0, 20, false, remaining);
+    TEST_ASSERT_EQUAL_UINT(2, rows.size());
+    TEST_ASSERT_EQUAL_UINT32(0, remaining);
+}
+
+void test_client_page_skips_holes_and_withholds_held_rows()
+{
+    ingestAtAge(provider, PROVIDER_NODE, SENDER_NODE, BASE_ID + 1, "held", 600);
+    ingestAtAge(provider, PROVIDER_NODE, SENDER_NODE, BASE_ID + 2, "hole", 601);
+    ingestAtAge(provider, PROVIDER_NODE, SENDER_NODE, BASE_ID + 3, "active", 602);
+    uint8_t root[SFPP_HASH_SIZE];
+    TEST_ASSERT_TRUE(readRoot(dirA, root));
+    TEST_ASSERT_TRUE(execBound(dirA, "update channel_messages set auth_state=1 where packet_id=?", BASE_ID + 1));
+    TEST_ASSERT_TRUE(execBound(dirA, "update channel_messages set auth_state=2 where packet_id=?", BASE_ID + 2));
+
+    SfppStore &store = sfppHarness(*provider).store();
+    uint32_t remaining = 0;
+    std::vector<SfppStore::ObjectRow> all = clientPage(store, root, kClientWindowS, 0, 20, false, remaining);
+    TEST_ASSERT_EQUAL_UINT(2, all.size()); // held + active, never the hole
+    std::vector<SfppStore::ObjectRow> strict = clientPage(store, root, kClientWindowS, 0, 20, true, remaining);
+    TEST_ASSERT_EQUAL_UINT(1, strict.size());
+    TEST_ASSERT_EQUAL_UINT32(BASE_ID + 3, strict[0].id);
+
+    SfppStore::ObjectRow row;
+    TEST_ASSERT_TRUE(store.findWindowObjectByFromId(root, SFPP_HASH_SIZE, SENDER_NODE, BASE_ID + 1, kClientWindowS, false, row));
+    TEST_ASSERT_FALSE(store.findWindowObjectByFromId(root, SFPP_HASH_SIZE, SENDER_NODE, BASE_ID + 1, kClientWindowS, true, row));
+    TEST_ASSERT_FALSE(store.findWindowObjectByFromId(root, SFPP_HASH_SIZE, SENDER_NODE, BASE_ID + 2, kClientWindowS, false, row));
+}
+
+void test_client_page_cursor_survives_the_cursor_row_being_trimmed()
+{
+    for (uint32_t i = 0; i < 6; i++)
+        ingestAtAge(provider, PROVIDER_NODE, SENDER_NODE, BASE_ID + i, "trim row", 600 + i);
+    uint8_t root[SFPP_HASH_SIZE];
+    TEST_ASSERT_TRUE(readRoot(dirA, root));
+    SfppStore &store = sfppHarness(*provider).store();
+
+    uint32_t remaining = 0;
+    std::vector<SfppStore::ObjectRow> first = clientPage(store, root, kClientWindowS, 0, 2, false, remaining);
+    TEST_ASSERT_EQUAL_UINT(2, first.size());
+    const uint32_t cursor = first.back().seq;
+    TEST_ASSERT_TRUE(execBound(dirA, "delete from channel_messages where rowid=?", cursor));
+
+    std::vector<SfppStore::ObjectRow> rest = clientPage(store, root, kClientWindowS, cursor, 20, false, remaining);
+    TEST_ASSERT_EQUAL_UINT(3, rest.size()); // 6 - 2 shown - the trimmed cursor row
+    TEST_ASSERT_EQUAL_UINT32(0, remaining);
+}
+
+void test_client_queries_never_cross_roots()
+{
+    ingestAtAge(provider, PROVIDER_NODE, SENDER_NODE, BASE_ID + 1, "only row", 600);
+    uint8_t root[SFPP_HASH_SIZE];
+    TEST_ASSERT_TRUE(readRoot(dirA, root));
+    uint8_t other[SFPP_HASH_SIZE];
+    memcpy(other, root, sizeof(other));
+    other[0] ^= 0xFF;
+
+    SfppStore &store = sfppHarness(*provider).store();
+    uint32_t remaining = 0;
+    TEST_ASSERT_EQUAL_UINT(0, clientPage(store, other, kClientWindowS, 0, 20, false, remaining).size());
+    SfppStore::ObjectRow row;
+    TEST_ASSERT_FALSE(
+        store.findWindowObjectByFromId(other, SFPP_HASH_SIZE, SENDER_NODE, BASE_ID + 1, kClientWindowS, false, row));
+    TEST_ASSERT_TRUE(store.findWindowObjectByFromId(root, SFPP_HASH_SIZE, SENDER_NODE, BASE_ID + 1, kClientWindowS, false, row));
+}
+
+// --- serving a client request ---
+
+meshtastic_MeshPacket sendClientRequest(NodeNum from, const sfppsr::ClientRequest &request)
+{
+    meshtastic_StoreForwardPlusPlus msg;
+    TEST_ASSERT_TRUE(sfppsr::buildClientRequest(request, msg));
+    meshtastic_MeshPacket p = meshtastic_MeshPacket_init_zero;
+    p.from = from;
+    p.to = PROVIDER_NODE;
+    p.channel = 0;
+    p.which_payload_variant = meshtastic_MeshPacket_decoded_tag;
+    p.decoded.portnum = meshtastic_PortNum_STORE_FORWARD_PLUSPLUS_APP;
+    p.decoded.payload.size =
+        pb_encode_to_bytes(p.decoded.payload.bytes, sizeof(p.decoded.payload.bytes), &meshtastic_StoreForwardPlusPlus_msg, &msg);
+    TEST_ASSERT_TRUE(deliver(provider, PROVIDER_NODE, p));
+    return p;
+}
+
+struct ClientReply {
+    meshtastic_StoreForwardPlusPlus done = {};
+    bool haveDone = false;
+    std::vector<meshtastic_MeshPacket> frames;
+};
+
+// Drains one frame per pacer slot, rolling the serve window when the lane stalls, until the answer
+// and the expected item frames have arrived.
+ClientReply drainClientReply(uint32_t expectedFrames, uint32_t maxTicks = 200)
+{
+    ClientReply reply;
+    uint32_t idle = 0;
+    for (uint32_t tick = 0; tick < maxTicks && (!reply.haveDone || reply.frames.size() < expectedFrames); tick++) {
+        std::vector<meshtastic_MeshPacket> batch = drainProviderOne(100);
+        if (batch.empty()) {
+            if (++idle >= 2) {
+                Time::setTestMillis(Time::getMillis() + kServeWindowMs);
+                idle = 0;
+            }
+            continue;
+        }
+        idle = 0;
+        for (const auto &p : batch) {
+            const meshtastic_StoreForwardPlusPlus msg = decodeSfpp(p);
+            if (msg.sfpp_message_type == meshtastic_StoreForwardPlusPlus_SFPP_message_type_REQUEST_DONE) {
+                reply.done = msg;
+                reply.haveDone = true;
+            } else if (msg.sfpp_message_type == meshtastic_StoreForwardPlusPlus_SFPP_message_type_ITEM_FRAME) {
+                reply.frames.push_back(p);
+            }
+        }
+    }
+    return reply;
+}
+
+void test_client_window_request_serves_two_pages_newest_first()
+{
+    portduino_config.sfpp_enum_drain_ms = 100;
+    ingestProvider(25);
+    std::vector<pinsketch::Element> ids;
+    TEST_ASSERT_TRUE(readShortIds(dirA, kBucket, ids));
+    TEST_ASSERT_EQUAL_UINT(25, ids.size());
+    takeSent();
+    runProviderOnce();
+    takeSent();
+    Time::setTestMillis(Time::getMillis() + kServeWindowMs);
+
+    sfppsr::ClientRequest request;
+    request.requestId = 7;
+    sendClientRequest(LEARNER_NODE, request);
+    TEST_ASSERT_EQUAL_UINT(0, takeSent().size()); // queued, not sent in one burst
+
+    // An archive that is draining a client page keeps advertising.
+    TEST_ASSERT_EQUAL(meshtastic_StoreForwardPlusPlus_SFPP_message_type_ADVERT, typeOf(runProviderOnce()));
+
+    ClientReply page1 = drainClientReply(20);
+    TEST_ASSERT_TRUE(page1.haveDone);
+    TEST_ASSERT_EQUAL_UINT32(20, page1.done.served);
+    TEST_ASSERT_EQUAL_UINT32(5, page1.done.remaining);
+    TEST_ASSERT_TRUE(page1.done.cursor != 0);
+    TEST_ASSERT_EQUAL_UINT(20, page1.frames.size());
+    for (const auto &p : page1.frames) {
+        TEST_ASSERT_EQUAL_UINT32(LEARNER_NODE, p.to);
+        TEST_ASSERT_EQUAL(meshtastic_PortNum_STORE_FORWARD_PLUSPLUS_APP, p.decoded.portnum);
+    }
+
+    sfppsr::ClientRequest next;
+    next.requestId = 8;
+    next.cursor = page1.done.cursor;
+    sendClientRequest(LEARNER_NODE, next);
+    ClientReply page2 = drainClientReply(5);
+    TEST_ASSERT_TRUE(page2.haveDone);
+    TEST_ASSERT_EQUAL_UINT32(5, page2.done.served);
+    TEST_ASSERT_EQUAL_UINT32(0, page2.done.remaining);
+    TEST_ASSERT_EQUAL_UINT32(0, page2.done.cursor);
+    TEST_ASSERT_EQUAL_UINT(5, page2.frames.size());
+}
+
+void test_client_specific_request_finds_one_message()
+{
+    portduino_config.sfpp_enum_drain_ms = 100;
+    ingestProvider(2);
+
+    sfppsr::ClientRequest found;
+    found.requestId = 11;
+    found.specific = true;
+    found.from = SENDER_NODE;
+    found.id = ingested[0].id;
+    sendClientRequest(LEARNER_NODE, found);
+    ClientReply reply = drainClientReply(1);
+    TEST_ASSERT_EQUAL_UINT32(1, reply.done.served);
+    TEST_ASSERT_EQUAL_UINT32(0, reply.done.remaining);
+    TEST_ASSERT_EQUAL_UINT32(0, reply.done.cursor);
+    TEST_ASSERT_EQUAL_UINT(1, reply.frames.size());
+
+    sfppsr::ClientRequest missing;
+    missing.requestId = 12;
+    missing.specific = true;
+    missing.from = SENDER_NODE;
+    missing.id = 0x00DEAD00;
+    sendClientRequest(LEARNER_NODE, missing);
+    ClientReply none = drainClientReply(0);
+    TEST_ASSERT_EQUAL_UINT32(0, none.done.served);
+    TEST_ASSERT_EQUAL_UINT32(0, none.done.remaining);
+    TEST_ASSERT_EQUAL_UINT(0, none.frames.size());
+}
+
+void test_client_serve_once_defers_then_allows_one_retry()
+{
+    portduino_config.sfpp_enum_drain_ms = 100;
+    portduino_config.sfpp_serve_cooldown_s = 900;
+    ingestProvider(1);
+
+    sfppsr::ClientRequest first;
+    first.requestId = 21;
+    first.specific = true;
+    first.from = SENDER_NODE;
+    first.id = ingested[0].id;
+    sendClientRequest(LEARNER_NODE, first);
+    TEST_ASSERT_EQUAL_UINT32(1, drainClientReply(1).done.served);
+
+    sfppsr::ClientRequest other;
+    other.requestId = 22;
+    other.specific = true;
+    other.from = SENDER_NODE;
+    other.id = ingested[0].id;
+    sendClientRequest(LEARNER2_NODE, other);
+    ClientReply deferred = drainClientReply(0);
+    TEST_ASSERT_EQUAL_UINT32(0, deferred.done.served);
+    TEST_ASSERT_EQUAL_UINT32(1, deferred.done.deferred);
+    TEST_ASSERT_TRUE(deferred.done.retry_after_s > 0);
+
+    other.requestId = 23;
+    sendClientRequest(LEARNER2_NODE, other);
+    ClientReply retried = drainClientReply(1);
+    TEST_ASSERT_EQUAL_UINT32(1, retried.done.served);
+    TEST_ASSERT_EQUAL_UINT32(0, retried.done.deferred);
+}
+
+void test_malformed_client_request_gets_nothing()
+{
+    portduino_config.sfpp_enum_drain_ms = 100;
+    ingestProvider(1);
+
+    meshtastic_StoreForwardPlusPlus raw = meshtastic_StoreForwardPlusPlus_init_default;
+    raw.sfpp_message_type = meshtastic_StoreForwardPlusPlus_SFPP_message_type_CLIENT_REQUEST;
+    raw.request_id = 0; // out of range
+    meshtastic_MeshPacket p = meshtastic_MeshPacket_init_zero;
+    p.from = LEARNER_NODE;
+    p.to = PROVIDER_NODE;
+    p.channel = 0;
+    p.which_payload_variant = meshtastic_MeshPacket_decoded_tag;
+    p.decoded.portnum = meshtastic_PortNum_STORE_FORWARD_PLUSPLUS_APP;
+    p.decoded.payload.size =
+        pb_encode_to_bytes(p.decoded.payload.bytes, sizeof(p.decoded.payload.bytes), &meshtastic_StoreForwardPlusPlus_msg, &raw);
+    TEST_ASSERT_TRUE(deliver(provider, PROVIDER_NODE, p));
+    TEST_ASSERT_EQUAL_UINT(0, takeSent().size());
+
+    ClientReply reply = drainClientReply(0, 5);
+    TEST_ASSERT_FALSE(reply.haveDone);
+    TEST_ASSERT_EQUAL_UINT(0, reply.frames.size());
+}
+
+// --- origin_verified from the row's class ---
+
+void test_served_item_frames_carry_the_row_auth_class()
+{
+    portduino_config.sfpp_enum_drain_ms = 100;
+    ingestProvider(3);
+    const int classes[3] = {kAuthVerified, kAuthAead, kAuthUnsigned};
+    const bool expectedVerified[3] = {true, false, false};
+    for (int i = 0; i < 3; i++) {
+        TEST_ASSERT_TRUE(
+            execBound(dirA, "update channel_messages set auth_class=? where packet_id=?", classes[i], ingested[i].id));
+        sfppsr::ClientRequest request;
+        request.requestId = (uint32_t)(30 + i);
+        request.specific = true;
+        request.from = SENDER_NODE;
+        request.id = ingested[i].id;
+        sendClientRequest(LEARNER_NODE, request);
+        ClientReply reply = drainClientReply(1);
+        TEST_ASSERT_EQUAL_UINT32(1, reply.done.served);
+        TEST_ASSERT_EQUAL_UINT(1, reply.frames.size());
+        TEST_ASSERT_EQUAL(expectedVerified[i], decodeSfpp(reply.frames[0]).origin_verified);
+    }
+}
+
+void test_origin_flag_does_not_change_the_frame_split()
+{
+    ingestProvider(1);
+    uint8_t root[SFPP_HASH_SIZE];
+    TEST_ASSERT_TRUE(readRoot(dirA, root));
+    SfppStore::ObjectRow row;
+    TEST_ASSERT_TRUE(sfppHarness(*provider).store().findWindowObjectByFromId(root, SFPP_HASH_SIZE, SENDER_NODE, ingested[0].id,
+                                                                             kClientWindowS, false, row));
+
+    std::vector<meshtastic_StoreForwardPlusPlus> plain;
+    std::vector<meshtastic_StoreForwardPlusPlus> verified;
+    TEST_ASSERT_TRUE(
+        sfppframe::split(row.cipher.data(), row.cipher.size(), row.to, row.from, row.id, 600, false, plain, sfppWireLimits()));
+    TEST_ASSERT_TRUE(
+        sfppframe::split(row.cipher.data(), row.cipher.size(), row.to, row.from, row.id, 600, true, verified, sfppWireLimits()));
+    TEST_ASSERT_EQUAL_UINT(plain.size(), verified.size());
+    for (size_t i = 0; i < plain.size(); i++) {
+        TEST_ASSERT_EQUAL_UINT(plain[i].message.size, verified[i].message.size);
+        TEST_ASSERT_EQUAL_UINT32(plain[i].frame, verified[i].frame);
+    }
+    TEST_ASSERT_FALSE(plain[0].origin_verified);
+    TEST_ASSERT_TRUE(verified[0].origin_verified);
+}
+
 // The frame kind is read before the queue slot is freed: an out.id read after pop_front was a
 // heap-use-after-free under ASan (SfppServer.cpp:336 in the cap branch).
 void test_item_frame_kind_is_read_before_the_queue_slot_is_freed()
@@ -8399,6 +8746,17 @@ void setup()
     UNITY_BEGIN();
     RUN_TEST(test_matchingAdvertSendsNothing);
     RUN_TEST(test_item_frame_kind_is_read_before_the_queue_slot_is_freed);
+    RUN_TEST(test_client_page_is_newest_first_and_survives_inserts_between_pages);
+    RUN_TEST(test_client_page_honours_the_since_bound);
+    RUN_TEST(test_client_page_skips_holes_and_withholds_held_rows);
+    RUN_TEST(test_client_page_cursor_survives_the_cursor_row_being_trimmed);
+    RUN_TEST(test_client_queries_never_cross_roots);
+    RUN_TEST(test_client_window_request_serves_two_pages_newest_first);
+    RUN_TEST(test_client_specific_request_finds_one_message);
+    RUN_TEST(test_client_serve_once_defers_then_allows_one_retry);
+    RUN_TEST(test_malformed_client_request_gets_nothing);
+    RUN_TEST(test_served_item_frames_carry_the_row_auth_class);
+    RUN_TEST(test_origin_flag_does_not_change_the_frame_split);
     RUN_TEST(test_missingTail1Converges);
     RUN_TEST(test_missingTail4Converges);
     RUN_TEST(test_missingTail16Converges);
