@@ -493,7 +493,13 @@ void SX126xInterface::addReceiveMetadata(meshtastic_MeshPacket *mp)
     mp->rx_rssi -= loraFEMInterface.getRxLnaGainDb();
 #endif
     mp->has_rx_rssi = true; // rx_rssi has explicit presence - a genuine reading must be marked present to survive encoding
-    LOG_TRACE("Corrected frequency offset: %f", lora.getFrequencyError());
+    LOG_DEBUG("RX frequency offset: %.0f Hz id=0x%08x from=0x%08x", lora.getFrequencyError(), mp->id, mp->from);
+}
+
+bool SX126xInterface::getFrequencyError(float &freqError)
+{
+    freqError = lora.getFrequencyError();
+    return true;
 }
 
 /** We override to turn on transmitter power as needed.

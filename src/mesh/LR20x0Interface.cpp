@@ -562,8 +562,13 @@ template <typename T> void LR20x0Interface<T>::addReceiveMetadata(meshtastic_Mes
     mp->rx_snr = lora.getSNR();
     mp->rx_rssi = lround(lora.getRSSI());
     mp->has_rx_rssi = true; // rx_rssi has explicit presence - a genuine reading must be marked present to survive encoding
-    // LOG_DEBUG("Corrected frequency offset: %f", lora.getFrequencyError()); // not implemented for LR20x0, but noop for LR11x0
-    // too(!)
+    LOG_DEBUG("RX frequency offset: %.0f Hz id=0x%08x from=0x%08x", lora.getFrequencyError(), mp->id, mp->from);
+}
+
+template <typename T> bool LR20x0Interface<T>::getFrequencyError(float &freqError)
+{
+    freqError = lora.getFrequencyError();
+    return true;
 }
 
 /** We override to turn on transmitter power as needed.

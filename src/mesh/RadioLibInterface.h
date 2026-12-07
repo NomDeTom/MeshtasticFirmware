@@ -552,6 +552,10 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
      *  them. Read with the frame, not later: on a chip left listening the status describes whatever it is receiving. */
     virtual bool readRxHeaderInfo(uint8_t &, bool &) { return false; }
 
+    /** Last packet's frequency error in Hz; false where the chip has no reading. The status register outlives
+     *  readData()'s IRQ clear, so this is readable after a CRC error, but the chip docs do not promise it. */
+    virtual bool getFrequencyError(float &) { return false; }
+
     /** Drop what the chip still holds of a frame nobody will read out. Only a chip that receives into a FIFO keeps it:
      *  there the next readout would start with the dropped frame's bytes. */
     virtual void discardUnreadRxFrame() {}

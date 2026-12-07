@@ -91,6 +91,7 @@ class SX126xInterface : public RadioLibInterface
      * Add SNR data to received messages
      */
     virtual void addReceiveMetadata(meshtastic_MeshPacket *mp) override;
+    bool getFrequencyError(float &freqError) override;
 
     virtual void setStandby() override;
 
