@@ -451,6 +451,8 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
     struct CapturedRxInfo {
         int32_t rssi;
         float snr;
+        float freqErr;
+        bool hasFreqErr;
         int16_t state; // readData()'s result
         uint16_t len;
         uint8_t rxCR;         // the LoRa header's raw coding rate, read with the frame

@@ -31,6 +31,25 @@ static int32_t rssiAtAntenna(int32_t chipRssi)
 #endif
 }
 
+// 48 bytes per line keeps the hex inside the nRF52 160-byte log buffer.
+static void logRxBadFrame(const uint8_t *data, size_t len, uint32_t id)
+{
+    const size_t chunk = 48;
+    const size_t parts = (len + chunk - 1) / chunk;
+    static const char digits[] = "0123456789abcdef";
+    for (size_t part = 0; part < parts; part++) {
+        const size_t off = part * chunk;
+        const size_t n = (len - off < chunk) ? (len - off) : chunk;
+        char hex[2 * chunk + 1];
+        for (size_t i = 0; i < n; i++) {
+            hex[2 * i] = digits[data[off + i] >> 4];
+            hex[2 * i + 1] = digits[data[off + i] & 0x0F];
+        }
+        hex[2 * n] = '\0';
+        LOG_INFO("RXBAD id=0x%08x part=%u/%u off=%u %s", id, (unsigned)(part + 1), (unsigned)parts, (unsigned)off, hex);
+    }
+}
+
 void LockingArduinoHal::spiBeginTransaction()
 {
     spiLock->lock();
@@ -975,8 +994,16 @@ void RadioLibInterface::handleReceiveInterrupt(const CapturedRxInfo *captured)
     }
     if (state != RADIOLIB_ERR_NONE) {
         // Log PacketHeader similar to RadioInterface::printPacket so we can try to match RX errors to other packets in the logs.
+        if (state == RADIOLIB_ERR_CRC_MISMATCH)
+            logRxBadFrame((const uint8_t *)&radioBuffer, length, radioBuffer.header.id);
         float freqError = 0;
-        const bool hasFreqError = !captured && getFrequencyError(freqError);
+        bool hasFreqError = false;
+        if (captured) {
+            hasFreqError = captured->hasFreqErr;
+            freqError = captured->freqErr;
+        } else {
+            hasFreqError = getFrequencyError(freqError);
+        }
         if (hasFreqError) {
             LOG_ERROR("Ignore rx packet, error=%d (maybe id=0x%08x fr=0x%08x to=0x%08x flags=0x%02x rxSNR=%g rxRSSI=%i "
                       "nextHop=0x%x relay=0x%x freqErr=%.0f Hz)",
@@ -1046,6 +1073,8 @@ void RadioLibInterface::handleReceiveInterrupt(const CapturedRxInfo *captured)
                 mp->rx_snr = captured->snr;
                 mp->rx_rssi = captured->rssi;
                 mp->has_rx_rssi = true;
+                if (captured->hasFreqErr)
+                    LOG_DEBUG("RX frequency offset: %.0f Hz id=0x%08x from=0x%08x", captured->freqErr, mp->id, mp->from);
             } else {
                 addReceiveMetadata(mp);
             }
@@ -1466,6 +1495,7 @@ void RadioLibInterface::readOutFromTask()
         clearReadIrqs();
     }
     f.info.snr = iface->getSNR();
+    f.info.hasFreqErr = getFrequencyError(f.info.freqErr);
     f.info.rssi = rssiAtAntenna(lround(iface->getRSSI()));
     f.info.len = (uint16_t)len;
     // Here, not where the radio thread accounts for the frame: by then the chip has been put back in RX - after a
