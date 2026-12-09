@@ -596,10 +596,13 @@ template <typename T> void LR20x0Interface<T>::setStandby()
 
 template <typename T> void LR20x0Interface<T>::logTemperature(const char *when)
 {
-    // GetTemp is a standby-only command; outside standby the driver returns 0 and drops the error.
+    // GetTemp is a standby-only command; getTemperature returns 0 when it fails.
     if (when && when[0] == 'b') { // before TX, already in standby
         const float temp = lora.getTemperature(RADIOLIB_LR2021_TEMP_SOURCE_XOSC);
-        LOG_DEBUG("LR2021 temp: %.2f C (%s)", temp, when);
+        if (temp == 0.0f)
+            LOG_DEBUG("LR2021 temp read failed (%s)", when);
+        else
+            LOG_DEBUG("LR2021 temp: %.2f C (%s)", temp, when);
         return;
     }
     RadioSequence seq(this);
@@ -608,12 +611,11 @@ template <typename T> void LR20x0Interface<T>::logTemperature(const char *when)
         startReceive();
         return;
     }
-    float temp = 0;
-    const int16_t err = lora.getTemp(RADIOLIB_LR2021_TEMP_SOURCE_XOSC, 13, &temp);
-    if (err == RADIOLIB_ERR_NONE)
-        LOG_DEBUG("LR2021 temp: %.2f C (%s)", temp, when);
+    const float temp = lora.getTemperature(RADIOLIB_LR2021_TEMP_SOURCE_XOSC);
+    if (temp == 0.0f)
+        LOG_DEBUG("LR2021 temp read failed (%s)", when);
     else
-        LOG_DEBUG("LR2021 temp read failed %d (%s)", err, when);
+        LOG_DEBUG("LR2021 temp: %.2f C (%s)", temp, when);
     startReceive();
 }
 
