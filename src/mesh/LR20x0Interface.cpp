@@ -596,17 +596,37 @@ template <typename T> void LR20x0Interface<T>::setStandby()
 
 template <typename T> void LR20x0Interface<T>::logTemperature(const char *when)
 {
-    const float temp = lora.getTemperature(RADIOLIB_LR2021_TEMP_SOURCE_XOSC);
-    LOG_DEBUG("LR2021 temp: %.2f C (%s)", temp, when);
+    // GetTemp is a standby-only command; outside standby the driver returns 0 and drops the error.
+    if (when && when[0] == 'b') { // before TX, already in standby
+        const float temp = lora.getTemperature(RADIOLIB_LR2021_TEMP_SOURCE_XOSC);
+        LOG_DEBUG("LR2021 temp: %.2f C (%s)", temp, when);
+        return;
+    }
+    RadioSequence seq(this);
+    if (trySetStandby() != RADIOLIB_ERR_NONE) {
+        LOG_DEBUG("LR2021 temp read skipped (%s): not in standby", when);
+        startReceive();
+        return;
+    }
+    float temp = 0;
+    const int16_t err = lora.getTemp(RADIOLIB_LR2021_TEMP_SOURCE_XOSC, 13, &temp);
+    if (err == RADIOLIB_ERR_NONE)
+        LOG_DEBUG("LR2021 temp: %.2f C (%s)", temp, when);
+    else
+        LOG_DEBUG("LR2021 temp read failed %d (%s)", err, when);
+    startReceive();
 }
 
 template <typename T> int32_t LR20x0Interface<T>::runOnce()
 {
     const uint32_t now = millis();
+    if (tempAfterTxPending) {
+        tempAfterTxPending = false;
+        logTemperature("after TX");
+    }
     if (lastTempLogMs == 0)
         lastTempLogMs = now;
     else if (now - lastTempLogMs >= 60000) {
-        RadioSequence seq(this);
         logTemperature("periodic");
         lastTempLogMs = now;
     }
@@ -615,7 +635,7 @@ template <typename T> int32_t LR20x0Interface<T>::runOnce()
 
 template <typename T> meshtastic_MeshPacket *LR20x0Interface<T>::handleTransmitInterrupt()
 {
-    logTemperature("after TX");
+    tempAfterTxPending = true; // read once the radio is back in standby, not in the TX-done handler
     return RadioLibInterface::handleTransmitInterrupt();
 }
 

@@ -85,6 +85,7 @@ template <class T> class LR20x0Interface : public RadioLibInterface
     int32_t runOnce() override;
     meshtastic_MeshPacket *handleTransmitInterrupt() override;
     uint32_t lastTempLogMs = 0;
+    bool tempAfterTxPending = false;
 
     /**
      * Add SNR data to received messages
