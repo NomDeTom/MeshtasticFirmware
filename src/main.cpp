@@ -1562,6 +1562,7 @@ void loop()
         if (!Throttle::isWithinTimespanMs(lastRadioMissedIrqPoll, 1000)) {
             lastRadioMissedIrqPoll = millis();
             RadioLibInterface::instance->pollMissedIrqs();
+            RadioLibInterface::instance->pollTemperature();
         }
 
         // Periodic radio upkeep - re-arms RX if it was left off, else an AGC reset when one is due (stuck-gain prevention)

@@ -621,18 +621,24 @@ template <typename T> void LR20x0Interface<T>::logTemperature(const char *when)
 
 template <typename T> int32_t LR20x0Interface<T>::runOnce()
 {
-    const uint32_t now = millis();
+    // The TX-done handler sets the flag inside the base call, so read after it returns.
+    int32_t res = RadioLibInterface::runOnce();
     if (tempAfterTxPending) {
         tempAfterTxPending = false;
         logTemperature("after TX");
     }
+    return res;
+}
+
+template <typename T> void LR20x0Interface<T>::pollTemperature()
+{
+    const uint32_t now = millis();
     if (lastTempLogMs == 0)
         lastTempLogMs = now;
     else if (now - lastTempLogMs >= 60000) {
         logTemperature("periodic");
         lastTempLogMs = now;
     }
-    return RadioLibInterface::runOnce();
 }
 
 template <typename T> meshtastic_MeshPacket *LR20x0Interface<T>::handleTransmitInterrupt()

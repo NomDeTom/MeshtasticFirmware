@@ -258,6 +258,9 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
      */
     void pollMissedIrqs();
 
+    /** Periodic hook driven from the main loop's 1 s radio upkeep; drivers may override. */
+    virtual void pollTemperature() {}
+
     // Time::getMillis() at which a CAD->RX handoff left the chip listening without us arming it, or 0
     // if none is outstanding. 0 is a sentinel, so it must be tested before any elapsed comparison.
     uint32_t cadHandoffRxStart = 0;
