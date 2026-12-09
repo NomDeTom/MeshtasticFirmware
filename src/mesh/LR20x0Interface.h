@@ -80,6 +80,12 @@ template <class T> class LR20x0Interface : public RadioLibInterface
     /** Apply RadioLib's crystal temperature compensation (skipped when a TCXO is fitted) */
     void applyTempCompensation();
 
+    /** Bench instrumentation: log the crystal temperature, which drifts with TX self-heating */
+    void logTemperature(const char *when);
+    int32_t runOnce() override;
+    meshtastic_MeshPacket *handleTransmitInterrupt() override;
+    uint32_t lastTempLogMs = 0;
+
     /**
      * Add SNR data to received messages
      */

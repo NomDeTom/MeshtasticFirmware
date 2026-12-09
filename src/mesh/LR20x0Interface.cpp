@@ -94,11 +94,10 @@ static ConfigLoRa_t lr20x0LoraConfig(float freqMHz, float bandwidthKHz, uint8_t 
 #endif
 static uint8_t lr20x0TempCompMode()
 {
-#if ARCH_PORTDUINO
-    if (portduino_config.lr2021_temp_comp >= 0 && portduino_config.lr2021_temp_comp <= 2)
-        return (uint8_t)portduino_config.lr2021_temp_comp;
-#endif
-    return LR2021_TEMP_COMP_MODE;
+    // Bench switch: one image runs both A/B arms, set through the two inert MQTT booleans.
+    if (!config.lora.config_ok_to_mqtt)
+        return RADIOLIB_LR2021_TEMP_COMP_DISABLED;
+    return config.lora.ignore_mqtt ? RADIOLIB_LR2021_TEMP_COMP_RELATIVE : RADIOLIB_LR2021_TEMP_COMP_ABSOLUTE;
 }
 
 // Unlike SX126x/LR11x0 (on/off bool), the LR2021 RX gain boost is a 0-7 level (0 = disabled, 7 = max boost).
@@ -595,6 +594,31 @@ template <typename T> void LR20x0Interface<T>::setStandby()
     assert(err == RADIOLIB_ERR_NONE);
 }
 
+template <typename T> void LR20x0Interface<T>::logTemperature(const char *when)
+{
+    const float temp = lora.getTemperature(RADIOLIB_LR2021_TEMP_SOURCE_XOSC);
+    LOG_DEBUG("LR2021 temp: %.2f C (%s)", temp, when);
+}
+
+template <typename T> int32_t LR20x0Interface<T>::runOnce()
+{
+    const uint32_t now = millis();
+    if (lastTempLogMs == 0)
+        lastTempLogMs = now;
+    else if (now - lastTempLogMs >= 60000) {
+        RadioSequence seq(this);
+        logTemperature("periodic");
+        lastTempLogMs = now;
+    }
+    return RadioLibInterface::runOnce();
+}
+
+template <typename T> meshtastic_MeshPacket *LR20x0Interface<T>::handleTransmitInterrupt()
+{
+    logTemperature("after TX");
+    return RadioLibInterface::handleTransmitInterrupt();
+}
+
 template <typename T> void LR20x0Interface<T>::applyTempCompensation()
 {
     const bool tcxo = lora.tcxoVoltage != RadioLibTCXOVoltage_t::VoltageNone;
@@ -644,12 +668,15 @@ template <typename T> void LR20x0Interface<T>::addReceiveMetadata(meshtastic_Mes
     mp->rx_snr = lora.getSNR();
     mp->rx_rssi = lround(lora.getRSSI());
     mp->has_rx_rssi = true; // rx_rssi has explicit presence - a genuine reading must be marked present to survive encoding
+    LOG_DEBUG("RX freq err: id=0x%08x fr=0x%08x ferr=%d snr=%.2f rssi=%d len=%u", mp->id, mp->from, (int)lora.getFrequencyError(),
+              lora.getSNR(), (int)lround(lora.getRSSI()), (unsigned)lora.getPacketLength());
 }
 
 /** We override to turn on transmitter power as needed.
  */
 template <typename T> void LR20x0Interface<T>::configHardwareForSend()
 {
+    logTemperature("before TX");
     rxArmedContinuous = false; // the transmission takes the chip out of RX
 #ifdef MESHTASTIC_RX_READOUT_TASK
     rearmState = REARM_NONE; // only this TX's TX_DONE may re-arm, never a stale one from a TX the poll completed
