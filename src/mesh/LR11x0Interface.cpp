@@ -198,7 +198,16 @@ template <typename T> bool LR11x0Interface<T>::init()
     auto tryBegin = [&](int attempt, float vref) {
         uint32_t attemptStart = millis();
         LOG_INFO("LR11x0 begin() attempt %d: tcxoVoltage=%.3fV at t=%ums", attempt, vref, attemptStart);
-        int res = lora.begin(getFreq(), bw, sf, cr, syncWord, power, preambleLength, vref);
+        ConfigLoRa_t cfg;
+        cfg.frequency = radiolibFreqHz(getFreq());
+        cfg.bandwidth = radiolibBandwidthHz(bw);
+        cfg.spreadingFactor = sf;
+        cfg.codingRate = cr;
+        cfg.syncWord = syncWord;
+        cfg.power = power;
+        cfg.preambleLength = preambleLength;
+        lora.tcxoVoltage = radiolibTcxoVoltage(vref);
+        int res = lora.begin(cfg);
         LOG_INFO("LR11x0 begin() attempt %d returned %d after %ums", attempt, res, millis() - attemptStart);
         return res;
     };
@@ -251,7 +260,16 @@ template <typename T> bool LR11x0Interface<T>::init()
             const int16_t upd = lr11x0FlashFromBootloader(lora, module);
             if (upd == RADIOLIB_ERR_NONE) {
                 LOG_INFO("LR1110 firmware recovery OK, re-init radio");
-                res = lora.begin(getFreq(), bw, sf, cr, syncWord, power, preambleLength, tcxoVoltage);
+                ConfigLoRa_t cfg;
+                cfg.frequency = radiolibFreqHz(getFreq());
+                cfg.bandwidth = radiolibBandwidthHz(bw);
+                cfg.spreadingFactor = sf;
+                cfg.codingRate = cr;
+                cfg.syncWord = syncWord;
+                cfg.power = power;
+                cfg.preambleLength = preambleLength;
+                lora.tcxoVoltage = radiolibTcxoVoltage(tcxoVoltage);
+                res = lora.begin(cfg);
                 if (res == RADIOLIB_ERR_NONE)
                     resolvedTcxoVoltage = tcxoVoltage;
             } else {
@@ -293,7 +311,16 @@ template <typename T> bool LR11x0Interface<T>::init()
         }
 
         LOG_INFO("LR1110 firmware update complete, re-init radio");
-        res = lora.begin(getFreq(), bw, sf, cr, syncWord, power, preambleLength, tcxoVoltage);
+        ConfigLoRa_t cfg;
+        cfg.frequency = radiolibFreqHz(getFreq());
+        cfg.bandwidth = radiolibBandwidthHz(bw);
+        cfg.spreadingFactor = sf;
+        cfg.codingRate = cr;
+        cfg.syncWord = syncWord;
+        cfg.power = power;
+        cfg.preambleLength = preambleLength;
+        lora.tcxoVoltage = radiolibTcxoVoltage(tcxoVoltage);
+        res = lora.begin(cfg);
         if (res != RADIOLIB_ERR_NONE) {
             LOG_ERROR("LR11x0 re-init after firmware update failed %s%d", radioLibErr, res);
             return false;
@@ -383,7 +410,7 @@ template <typename T> int16_t LR11x0Interface<T>::programModemParams()
         return err;
     }
 
-    err = lora.setBandwidth(bw, wideLora() && (getFreq() > 1000.0f));
+    err = lora.setBandwidth(radiolibBandwidthHz(bw), wideLora() && (getFreq() > 1000.0f));
     if (err != RADIOLIB_ERR_NONE) {
         LOG_ERROR("LR11x0 setBandwidth(%.1f) %s%d", bw, radioLibErr, err);
         return err;
@@ -413,7 +440,7 @@ template <typename T> int16_t LR11x0Interface<T>::programModemParams()
         return err;
     }
 
-    err = lora.setFrequency(getFreq());
+    err = lora.setFrequency(radiolibFreqHz(getFreq()));
     if (err != RADIOLIB_ERR_NONE) {
         LOG_ERROR("LR11x0 setFrequency(%.3f) %s%d", getFreq(), radioLibErr, err);
         return err;
@@ -444,7 +471,16 @@ template <typename T> bool LR11x0Interface<T>::reinitChip()
     }
 
     rxArmedContinuous = false; // begin() resets the chip
-    int res = lora.begin(getFreq(), bw, sf, cr, syncWord, power, preambleLength, resolvedTcxoVoltage);
+    ConfigLoRa_t cfg;
+    cfg.frequency = radiolibFreqHz(getFreq());
+    cfg.bandwidth = radiolibBandwidthHz(bw);
+    cfg.spreadingFactor = sf;
+    cfg.codingRate = cr;
+    cfg.syncWord = syncWord;
+    cfg.power = power;
+    cfg.preambleLength = preambleLength;
+    lora.tcxoVoltage = radiolibTcxoVoltage(resolvedTcxoVoltage);
+    int res = lora.begin(cfg);
     if (res == RADIOLIB_ERR_NONE) {
         // begin() reset the delay to RadioLib's default
         applyTcxoStartupDelay(lora, resolvedTcxoVoltage);
@@ -766,7 +802,7 @@ template <typename T> bool LR11x0Interface<T>::isChannelActive()
                                        // PARAM_DEFAULT lands on 10 in RadioLib, which is SWSD003's CAD_DETECT_MIN
                                        .detMin = RADIOLIB_LR11X0_CAD_PARAM_DEFAULT,
                                        .exitMode = RADIOLIB_LR11X0_CAD_EXIT_MODE_RX,
-                                       .timeout = cadRxTimeoutUsec,
+                                       .rxTimeout = cadRxTimeoutUsec,
                                        .irqFlags = cadIrqFlags,
                                        .irqMask = cadIrqFlags}}; // ignored: startChannelScan() sends irqFlags twice
     int16_t result = trySetStandby();
@@ -820,7 +856,7 @@ template <typename T> bool LR11x0Interface<T>::resetAGC()
 
     // 4. Re-calibrate image rejection for actual operating frequency
     //    Calibrate(0x3F) defaults to 902-928 MHz which is wrong for other regions.
-    lora.calibrateImageRejection(getFreq() - 4.0f, getFreq() + 4.0f);
+    lora.calibrateImageRejection(radiolibFreqHz(getFreq() - 4.0f), radiolibFreqHz(getFreq() + 4.0f));
 
     // 5. Re-apply RX boosted gain mode
     lora.setRxBoostedGainMode(config.lora.sx126x_rx_boosted_gain);
@@ -842,7 +878,7 @@ template <typename T> bool LR11x0Interface<T>::sleep()
     (void)trySetStandby(); // Stop any pending operations - the chip is being put to sleep, a failure must not crash
 
     // turn off TCXO if it was powered
-    lora.setTCXO(0);
+    lora.setTCXO(RadioLibTCXOVoltage_t::VoltageNone);
 
     // put chipset into sleep mode. Interrupts are not necessarily detached here - disable() and NodeDB's
     // config-reload park both reach this with the ISR still attached - so the lock above is what keeps

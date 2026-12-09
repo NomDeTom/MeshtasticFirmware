@@ -53,11 +53,11 @@ class RadioLibRF95 : public SX1278
     /*!
       \brief Sets carrier frequency. Allowed values range from 868.0 MHz to 915.0 MHz.
 
-      \param freq Carrier frequency to be set in MHz.
+      \param freq Carrier frequency to be set in Hz.
 
       \returns \ref status_codes
     */
-    int16_t setFrequency(float freq);
+    int16_t setFrequency(uint32_t freq) override;
 
     // Return true if we are actively receiving a message currently
     bool isReceiving();

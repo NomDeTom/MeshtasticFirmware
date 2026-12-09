@@ -236,7 +236,7 @@ int16_t RF95Interface::programModemParams()
         return err;
     }
 
-    err = lora->setBandwidth(bw);
+    err = lora->setBandwidth(radiolibBandwidthHz(bw));
     if (err != RADIOLIB_ERR_NONE) {
         LOG_ERROR("RF95 setBandwidth(%.1f) %s%d", bw, radioLibErr, err);
         return err;
@@ -266,7 +266,7 @@ int16_t RF95Interface::programModemParams()
         return err;
     }
 
-    err = lora->setFrequency(getFreq());
+    err = lora->setFrequency(radiolibFreqHz(getFreq()));
     if (err != RADIOLIB_ERR_NONE) {
         LOG_ERROR("RF95 setFrequency(%.3f) %s%d", getFreq(), radioLibErr, err);
         return err;
@@ -401,7 +401,7 @@ bool RF95Interface::isChannelActive()
     if (result == RADIOLIB_ERR_NONE) {
         result = lora->scanChannel();
 
-        if (result == RADIOLIB_PREAMBLE_DETECTED) {
+        if (result == RADIOLIB_LORA_DETECTED) {
             // LOG_DEBUG("Channel is busy");
             return true;
         }
