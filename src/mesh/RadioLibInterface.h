@@ -2,6 +2,7 @@
 
 #include "MeshPacketQueue.h"
 #include "RadioInterface.h"
+#include "RadioLibCompat.h"
 #include "concurrency/NotifiedWorkerThread.h"
 
 #include <RadioLib.h>
@@ -64,7 +65,7 @@ class LockingArduinoHal : public ArduinoHal
     void spiBeginTransaction() override;
     void spiEndTransaction() override;
 #if RADIO_SPI_BULK
-    void spiTransfer(uint8_t *out, size_t len, uint8_t *in) override;
+    int16_t spiTransfer(uint8_t *out, size_t len, uint8_t *in) override;
 
 #endif
 };
@@ -121,7 +122,10 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
     static void isrTxLevel0(), isrLevel0Common(PendingISR code);
 
     ModemType_t modemType = RADIOLIB_MODEM_LORA;
-    DataRate_t getDataRate() const { return {.lora = {.spreadingFactor = sf, .bandwidth = bw, .codingRate = cr}}; }
+    DataRate_t getDataRate() const
+    {
+        return {.lora = {.spreadingFactor = sf, .bandwidth = radiolibBandwidthHz(bw), .codingRate = cr}};
+    }
     PacketConfig_t getPacketConfig() const
     {
         return {.lora = {.preambleLength = preambleLength,
@@ -444,9 +448,11 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
      */
     void startTransmitTimerRebroadcast(meshtastic_MeshPacket *p, bool allowShorten = false);
 
+  protected:
     /** Detach the sent packet and undo its pre-TX switch; the caller re-arms RX, then finishSentPacket(). */
-    meshtastic_MeshPacket *handleTransmitInterrupt();
+    virtual meshtastic_MeshPacket *handleTransmitInterrupt();
 
+  private:
     /** A frame the readout task took out of the radio, and what addReceiveMetadata() would have read with it */
     struct CapturedRxInfo {
         int32_t rssi;
@@ -638,7 +644,7 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
         if (tcxoVoltage <= 0)
             return;
         const uint32_t delayUs = tcxoStartupDelayUs();
-        const int16_t err = radio.setTCXO(tcxoVoltage, delayUs);
+        const int16_t err = radio.setTCXO(radiolibTcxoVoltage(tcxoVoltage), delayUs);
         if (err == RADIOLIB_ERR_NONE)
             LOG_DEBUG("TCXO start-up delay %u us", (unsigned)delayUs);
         else

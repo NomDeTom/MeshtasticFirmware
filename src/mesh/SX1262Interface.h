@@ -17,7 +17,17 @@ class SX1262Interface : public SX126xInterface
 
     int16_t beginChip(bool useRegulatorLDO) override
     {
-        return chip.begin(getFreq(), bw, sf, cr, syncWord, power, preambleLength, tcxoVoltage, useRegulatorLDO);
+        ConfigLoRa_t cfg;
+        cfg.frequency = radiolibFreqHz(getFreq());
+        cfg.bandwidth = radiolibBandwidthHz(bw);
+        cfg.spreadingFactor = sf;
+        cfg.codingRate = cr;
+        cfg.syncWord = syncWord;
+        cfg.power = power;
+        cfg.preambleLength = preambleLength;
+        chip.tcxoVoltage = radiolibTcxoVoltage(tcxoVoltage);
+        chip.useRegulatorLDO = useRegulatorLDO;
+        return chip.begin(cfg);
     }
 
 #ifdef SX126X_NO_POWER_OPTIMIZATION_TABLE

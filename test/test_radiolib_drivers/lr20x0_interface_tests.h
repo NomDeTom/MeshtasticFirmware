@@ -26,8 +26,8 @@ class RecordingLockingHal : public LockingArduinoHal
   public:
     explicit RecordingLockingHal(RecordingHal &rec) : LockingArduinoHal(SPI, SPISettings()), rec(rec) {}
 
-    void init() override {}
-    void term() override {}
+    int16_t init() override { return RADIOLIB_ERR_NONE; }
+    int16_t term() override { return RADIOLIB_ERR_NONE; }
     void pinMode(uint32_t pin, uint32_t mode) override { rec.pinMode(pin, mode); }
     void digitalWrite(uint32_t pin, uint32_t value) override { rec.digitalWrite(pin, value); }
     uint32_t digitalRead(uint32_t pin) override { return rec.digitalRead(pin); }
@@ -38,11 +38,11 @@ class RecordingLockingHal : public LockingArduinoHal
     RadioLibTime_t millis() override { return rec.millis(); }
     RadioLibTime_t micros() override { return rec.micros(); }
     long pulseIn(uint32_t pin, uint32_t state, RadioLibTime_t timeout) override { return rec.pulseIn(pin, state, timeout); }
-    void spiBegin() override {}
+    int16_t spiBegin() override { return RADIOLIB_ERR_NONE; }
     void spiBeginTransaction() override {}
-    void spiTransfer(uint8_t *out, size_t len, uint8_t *in) override { rec.spiTransfer(out, len, in); }
+    int16_t spiTransfer(uint8_t *out, size_t len, uint8_t *in) override { return rec.spiTransfer(out, len, in); }
     void spiEndTransaction() override {}
-    void spiEnd() override {}
+    int16_t spiEnd() override { return RADIOLIB_ERR_NONE; }
     void yield() override {}
     uint32_t pinToInterrupt(uint32_t pin) override { return pin; }
 
@@ -69,6 +69,7 @@ class TestLr2021Interface : public LR2021Interface
     int16_t setCrc() { return lora.setCRC(2); }
 
     // init() would set the SF via begin(); RadioLib's default det_peak lookup needs one (see lr2021SetSf).
+    void setBandwidth(uint32_t bw) { TEST_ASSERT_EQUAL_INT16(RADIOLIB_ERR_NONE, lora.setBandwidth(bw)); }
     void setSpreadingFactor(uint8_t sf) { TEST_ASSERT_EQUAL_INT16(RADIOLIB_ERR_NONE, lora.setSpreadingFactor(sf)); }
 
     // begin() also tunes before it writes the SF, and that ordering is load-bearing: the SF write ends
@@ -94,6 +95,7 @@ static TestLr2021Interface &lr20x0Interface(RecordingHal &hal)
     lr2021ModelCadExitCheck(hal);
     hal.irqPin = LR20X0_TEST_IRQ_PIN;
     iface->tune(hal);
+    iface->setBandwidth(250000);
     iface->setSpreadingFactor(9);
     hal.transactions.clear();
     return *iface;

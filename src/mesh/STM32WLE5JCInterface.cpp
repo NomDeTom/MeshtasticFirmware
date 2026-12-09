@@ -23,18 +23,28 @@ bool STM32WLE5JCInterface::init()
     setTCXOVoltage(SX126X_DIO3_TCXO_VOLTAGE);
 #endif
 
-    lora.setRfSwitchTable(rfswitch_pins, rfswitch_table);
+    chip.setRfSwitchTable(rfswitch_pins, rfswitch_table);
 
     limitPower(STM32WLx_MAX_POWER);
 
-    int res = chip.begin(getFreq(), bw, sf, cr, syncWord, power, preambleLength, tcxoVoltage);
+    ConfigLoRa_t cfg;
+    cfg.frequency = radiolibFreqHz(getFreq());
+    cfg.bandwidth = radiolibBandwidthHz(bw);
+    cfg.spreadingFactor = sf;
+    cfg.codingRate = cr;
+    cfg.syncWord = syncWord;
+    cfg.power = power;
+    cfg.preambleLength = preambleLength;
+    chip.tcxoVoltage = radiolibTcxoVoltage(tcxoVoltage);
+    int res = chip.begin(cfg);
 
 #if defined(TCXO_OPTIONAL)
     // If a TCXO was requested but isn't actually populated (e.g. non-T RAK3172), retry on XTAL
     if (res != RADIOLIB_ERR_NONE && res != RADIOLIB_ERR_CHIP_NOT_FOUND && tcxoVoltage > 0) {
         LOG_WARN("STM32WLx init failed with TCXO Vref %fV (err %d), retrying without TCXO", tcxoVoltage, res);
         setTCXOVoltage(0);
-        res = chip.begin(getFreq(), bw, sf, cr, syncWord, power, preambleLength, tcxoVoltage);
+        chip.tcxoVoltage = radiolibTcxoVoltage(tcxoVoltage);
+        res = chip.begin(cfg);
         if (res == RADIOLIB_ERR_NONE)
             LOG_INFO("STM32WLx init success without TCXO (XTAL mode)");
     }
@@ -48,7 +58,7 @@ bool STM32WLE5JCInterface::init()
     if (res == RADIOLIB_ERR_NONE && tcxoVoltage > 0) {
         // Standby and TX/RX fallback on STDBY_XOSC keep the TCXO powered
         // to avoid the TCXO startup time on each TX/RX transition.
-        const int16_t xoscRes = lora.setStandbyXOSC(true);
+        const int16_t xoscRes = chip.setStandbyXOSC(true);
         LOG_DEBUG("Keep TCXO on in standby, result: %d", xoscRes);
     }
 

@@ -11,7 +11,7 @@
 // setFrequency(freqMHz) fails with INVALID_FREQUENCY. The log starts after it.
 static void lr2021Tune(RecordingHal &hal, LR2021 &radio)
 {
-    (void)radio.setFrequency(915.0);
+    (void)radio.setFrequency(915000000);
     hal.transactions.clear();
 }
 
@@ -73,6 +73,7 @@ static void test_lr2021_dcdc_freq_lf_write_sends_one_word()
 static void test_lr2021_dcdc_workaround_retunes_to_the_set_frequency()
 {
     LR2021_RADIO(hal);
+    TEST_ASSERT_EQUAL_INT16(RADIOLIB_ERR_NONE, radio.setBandwidth(250000));
     TEST_ASSERT_EQUAL_INT16(RADIOLIB_ERR_NONE, radio.setSpreadingFactor(9));
     const auto *t = hal.last(op16(RADIOLIB_LR2021_CMD_SET_RF_FREQUENCY));
     TEST_ASSERT_NOT_NULL(t);
@@ -85,6 +86,7 @@ static void test_lr2021_dcdc_workaround_retunes_to_the_set_frequency()
 static void test_lr2021_dcdc_refused_register_write_fails_the_setter()
 {
     LR2021_RADIO(hal);
+    TEST_ASSERT_EQUAL_INT16(RADIOLIB_ERR_NONE, radio.setBandwidth(250000));
     const uint32_t addr = RADIOLIB_LR2021_REG_DCDC_FREQ_LF;
     hal.reply({static_cast<uint8_t>(RADIOLIB_LR2021_CMD_WRITE_REG_MEM_32 >> 8),
                static_cast<uint8_t>(RADIOLIB_LR2021_CMD_WRITE_REG_MEM_32 & 0xFF), static_cast<uint8_t>((addr >> 16) & 0xFF),
@@ -96,7 +98,7 @@ static void test_lr2021_dcdc_refused_register_write_fails_the_setter()
 static void test_lr2021_setFrequency_sends_hertz()
 {
     LR2021_RADIO(hal);
-    TEST_ASSERT_EQUAL_INT16(RADIOLIB_ERR_NONE, radio.setFrequency(915.0));
+    TEST_ASSERT_EQUAL_INT16(RADIOLIB_ERR_NONE, radio.setFrequency(915000000));
     const auto *t = hal.first(op16(RADIOLIB_LR2021_CMD_SET_RF_FREQUENCY));
     TEST_ASSERT_NOT_NULL(t);
     TEST_ASSERT_EQUAL_UINT32(6, t->size());
@@ -107,8 +109,8 @@ static void test_lr2021_setFrequency_sends_hertz()
 static void test_lr2021_lora_modulation_setters_send_modulation_params()
 {
     LR2021_RADIO(hal);
+    TEST_ASSERT_EQUAL_INT16(RADIOLIB_ERR_NONE, radio.setBandwidth(250000));
     TEST_ASSERT_EQUAL_INT16(RADIOLIB_ERR_NONE, radio.setSpreadingFactor(9));
-    TEST_ASSERT_EQUAL_INT16(RADIOLIB_ERR_NONE, radio.setBandwidth(250.0));
     TEST_ASSERT_EQUAL_INT16(RADIOLIB_ERR_NONE, radio.setCodingRate(5, true));
     TEST_ASSERT_EQUAL_UINT32(3, hal.count(op16(RADIOLIB_LR2021_CMD_SET_LORA_MODULATION_PARAMS)));
 }
@@ -172,7 +174,7 @@ static ChannelScanConfig_t lr2021CadConfig(uint8_t exitMode = RADIOLIB_LR2021_CA
                     .detPeak = detPeak,
                     .detMin = RADIOLIB_LR2021_CAD_PARAM_DEFAULT,
                     .exitMode = exitMode,
-                    .timeout = timeout,
+                    .rxTimeout = timeout,
                     .irqFlags = RADIOLIB_IRQ_CAD_DEFAULT_FLAGS,
                     .irqMask = RADIOLIB_IRQ_CAD_DEFAULT_MASK}};
 }
@@ -309,10 +311,10 @@ static void test_lr2021_cad_command_sequence()
     for (const auto &t : hal.transactions)
         if (t.size() >= 2 && (t[0] | t[1]))
             ops.push_back(static_cast<uint16_t>(t[0] << 8 | t[1]));
-    const uint16_t expected[] = {RADIOLIB_LR2021_CMD_GET_PACKET_TYPE,    RADIOLIB_LR2021_CMD_SET_STANDBY,
-                                 RADIOLIB_LR2021_CMD_SET_DIO_IRQ_CONFIG, RADIOLIB_LR2021_CMD_CLEAR_IRQ,
-                                 RADIOLIB_LR2021_CMD_GET_PACKET_TYPE,    RADIOLIB_LR2021_CMD_SET_LORA_CAD_PARAMS,
-                                 RADIOLIB_LR2021_CMD_SET_LORA_CAD};
+    const uint16_t expected[] = {RADIOLIB_LR2021_CMD_GET_PACKET_TYPE,        RADIOLIB_LR2021_CMD_SET_STANDBY,
+                                 RADIOLIB_LR2021_CMD_SET_DIO_IRQ_CONFIG,     RADIOLIB_LR2021_CMD_CLEAR_IRQ,
+                                 RADIOLIB_LR2021_CMD_SET_LORA_SYNCH_TIMEOUT, RADIOLIB_LR2021_CMD_GET_PACKET_TYPE,
+                                 RADIOLIB_LR2021_CMD_SET_LORA_CAD_PARAMS,    RADIOLIB_LR2021_CMD_SET_LORA_CAD};
     TEST_ASSERT_EQUAL_UINT32(sizeof(expected) / sizeof(expected[0]), ops.size());
     TEST_ASSERT_EQUAL_HEX16_ARRAY(expected, ops.data(), ops.size());
     TEST_ASSERT_EQUAL_UINT32(0, hal.count(op16(RADIOLIB_LR2021_CMD_SET_CAD_PARAMS)));

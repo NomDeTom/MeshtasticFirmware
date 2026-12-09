@@ -1,5 +1,6 @@
 #if RADIOLIB_EXCLUDE_SX127X != 1
 #include "RadioLibRF95.h"
+#include "RadioLibCompat.h"
 #include "configuration.h"
 
 // From datasheet but radiolib doesn't know anything about this
@@ -31,10 +32,10 @@ int16_t RadioLibRF95::begin(float freq, float bw, uint8_t sf, uint8_t cr, uint8_
 #endif
 
     // configure publicly accessible settings
-    state = setFrequency(freq);
+    state = setFrequency(radiolibFreqHz(freq));
     RADIOLIB_ASSERT(state);
 
-    state = setBandwidth(bw);
+    state = setBandwidth(radiolibBandwidthHz(bw));
     RADIOLIB_ASSERT(state);
 
     state = setSpreadingFactor(sf);
@@ -55,12 +56,12 @@ int16_t RadioLibRF95::begin(float freq, float bw, uint8_t sf, uint8_t cr, uint8_
     return (state);
 }
 
-int16_t RadioLibRF95::setFrequency(float freq)
+int16_t RadioLibRF95::setFrequency(uint32_t freq)
 {
-    // RADIOLIB_CHECK_RANGE(freq, 862.0, 1020.0, ERR_INVALID_FREQUENCY);
+    // RADIOLIB_CHECK_RANGE(freq, 862000000, 1020000000, ERR_INVALID_FREQUENCY);
 
     // set frequency
-    return (SX127x::setFrequencyRaw(freq));
+    return (SX1278::setFrequency(freq));
 }
 
 #define RH_RF95_MODEM_STATUS_CLEAR 0x10
