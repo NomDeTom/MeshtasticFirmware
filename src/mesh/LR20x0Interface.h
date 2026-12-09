@@ -12,6 +12,12 @@
  * \brief Adapter for LR20x0 radio family. Implements common logic for child classes.
  * \tparam T RadioLib module type for LR20x0, e.g. LR2021.
  */
+// Crystal temperature compensation never runs on a TCXO-fitted radio.
+static inline uint8_t lr2021TempCompMode(bool tcxoFitted, uint8_t configured)
+{
+    return tcxoFitted ? RADIOLIB_LR2021_TEMP_COMP_DISABLED : configured;
+}
+
 template <class T> class LR20x0Interface : public RadioLibInterface
 {
   public:
@@ -71,6 +77,9 @@ template <class T> class LR20x0Interface : public RadioLibInterface
      */
     virtual void configHardwareForSend() override;
 
+    /** Apply RadioLib's crystal temperature compensation (skipped when a TCXO is fitted) */
+    void applyTempCompensation();
+
     /**
      * Add SNR data to received messages
      */
@@ -87,6 +96,8 @@ template <class T> class LR20x0Interface : public RadioLibInterface
     // the other part sharing that band, so one mesh keeps one CW slot.
     uint8_t getCadSymbolCountSubGhz() const override { return 4; }
     uint8_t getCadSymbolCountWideLora() const override { return 8; }
+
+    bool tempCompLogged = false;
 
     /** Empty the TX FIFO of anything an earlier TX left behind, then hand the packet to RadioLib */
     int16_t launchTransmit(size_t numbytes) override;

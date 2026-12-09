@@ -203,6 +203,10 @@ extern struct portduino_config_struct {
     int lr1120_max_power = 13;
     int lr2021_max_power = 22;
     int lr2021_max_power_hf = 12;
+    int lr2021_temp_comp = -1; // Lora.LR2021_TEMP_COMP: -1 uses the variant default, 0 off, 1 relative, 2 absolute
+    int lr2021_ntc_ratio = 0;  // Lora.LR2021_NTC_RATIO: 0 means no NTC
+    int lr2021_ntc_beta_k = 0;
+    int lr2021_ntc_delay = 0;
     int rf95_max_power = 20;
     bool dio2_as_rf_switch = false;
     int dio3_tcxo_voltage = 0;
@@ -426,6 +430,13 @@ extern struct portduino_config_struct {
             out << YAML::Key << "LR2021_MAX_POWER" << YAML::Value << lr2021_max_power;
         if (lr2021_max_power_hf != 12)
             out << YAML::Key << "LR2021_MAX_POWER_HF" << YAML::Value << lr2021_max_power_hf;
+        if (lr2021_temp_comp >= 0)
+            out << YAML::Key << "LR2021_TEMP_COMP" << YAML::Value << lr2021_temp_comp;
+        if (lr2021_ntc_ratio > 0) {
+            out << YAML::Key << "LR2021_NTC_RATIO" << YAML::Value << lr2021_ntc_ratio;
+            out << YAML::Key << "LR2021_NTC_BETA_K" << YAML::Value << lr2021_ntc_beta_k;
+            out << YAML::Key << "LR2021_NTC_DELAY" << YAML::Value << lr2021_ntc_delay;
+        }
         if (rf95_max_power != 20)
             out << YAML::Key << "RF95_MAX_POWER" << YAML::Value << rf95_max_power;
 

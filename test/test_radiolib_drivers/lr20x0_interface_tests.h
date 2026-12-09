@@ -201,6 +201,14 @@ static void test_lr20x0_applyRegulator_keeps_a_refused_SetRegMode_to_itself()
     TEST_ASSERT_EQUAL_INT16(RADIOLIB_ERR_NONE, iface.setCrc());
 }
 
+// A TCXO-fitted radio must never run the crystal compensation; otherwise the configured mode passes through.
+static void test_lr2021TempCompMode_disables_on_tcxo()
+{
+    TEST_ASSERT_EQUAL_UINT8(RADIOLIB_LR2021_TEMP_COMP_DISABLED, lr2021TempCompMode(true, RADIOLIB_LR2021_TEMP_COMP_RELATIVE));
+    TEST_ASSERT_EQUAL_UINT8(RADIOLIB_LR2021_TEMP_COMP_RELATIVE, lr2021TempCompMode(false, RADIOLIB_LR2021_TEMP_COMP_RELATIVE));
+    TEST_ASSERT_EQUAL_UINT8(RADIOLIB_LR2021_TEMP_COMP_ABSOLUTE, lr2021TempCompMode(false, RADIOLIB_LR2021_TEMP_COMP_ABSOLUTE));
+}
+
 static void runLr20x0InterfaceTests()
 {
     RUN_TEST(test_lr20x0_isChannelActive_starts_a_cad_the_chip_accepts);
@@ -210,4 +218,5 @@ static void runLr20x0InterfaceTests()
     RUN_TEST(test_lr20x0_isChannelActive_reports_a_refused_cad_free);
     RUN_TEST(test_lr20x0_applyRegulator_sends_SetRegMode_from_standby_rc);
     RUN_TEST(test_lr20x0_applyRegulator_keeps_a_refused_SetRegMode_to_itself);
+    RUN_TEST(test_lr2021TempCompMode_disables_on_tcxo);
 }

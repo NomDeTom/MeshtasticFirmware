@@ -1188,6 +1188,14 @@ bool applyConfig(YAML::Node yamlConfig)
                 portduino_config.lr2021_max_power = yamlConfig["Lora"]["LR2021_MAX_POWER"].as<int>(22);
             if (yamlConfig["Lora"]["LR2021_MAX_POWER_HF"])
                 portduino_config.lr2021_max_power_hf = yamlConfig["Lora"]["LR2021_MAX_POWER_HF"].as<int>(12);
+            if (yamlConfig["Lora"]["LR2021_TEMP_COMP"])
+                portduino_config.lr2021_temp_comp = yamlConfig["Lora"]["LR2021_TEMP_COMP"].as<int>(-1);
+            if (yamlConfig["Lora"]["LR2021_NTC_RATIO"])
+                portduino_config.lr2021_ntc_ratio = yamlConfig["Lora"]["LR2021_NTC_RATIO"].as<int>(0);
+            if (yamlConfig["Lora"]["LR2021_NTC_BETA_K"])
+                portduino_config.lr2021_ntc_beta_k = yamlConfig["Lora"]["LR2021_NTC_BETA_K"].as<int>(0);
+            if (yamlConfig["Lora"]["LR2021_NTC_DELAY"])
+                portduino_config.lr2021_ntc_delay = yamlConfig["Lora"]["LR2021_NTC_DELAY"].as<int>(0);
             if (yamlConfig["Lora"]["RF95_MAX_POWER"])
                 portduino_config.rf95_max_power = yamlConfig["Lora"]["RF95_MAX_POWER"].as<int>(20);
 

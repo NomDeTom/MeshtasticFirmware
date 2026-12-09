@@ -87,6 +87,20 @@ static ConfigLoRa_t lr20x0LoraConfig(float freqMHz, float bandwidthKHz, uint8_t 
     return cfg;
 }
 
+// Crystal temperature compensation; relative mode corrects within-packet self-heating (AN1200.106).
+// Variants may override the mode; NTC macros are set only where the board has an NTC.
+#ifndef LR2021_TEMP_COMP_MODE
+#define LR2021_TEMP_COMP_MODE RADIOLIB_LR2021_TEMP_COMP_RELATIVE
+#endif
+static uint8_t lr20x0TempCompMode()
+{
+#if ARCH_PORTDUINO
+    if (portduino_config.lr2021_temp_comp >= 0 && portduino_config.lr2021_temp_comp <= 2)
+        return (uint8_t)portduino_config.lr2021_temp_comp;
+#endif
+    return LR2021_TEMP_COMP_MODE;
+}
+
 // Unlike SX126x/LR11x0 (on/off bool), the LR2021 RX gain boost is a 0-7 level (0 = disabled, 7 = max boost).
 // Map the historical on/off sx126x_rx_boosted_gain flag to max boost when enabled.
 #ifndef LR2021_RX_GAIN_BOOST_LEVEL
@@ -229,6 +243,9 @@ template <typename T> bool LR20x0Interface<T>::init()
 
     if (res == RADIOLIB_ERR_NONE)
         applyRegulator();
+
+    if (res == RADIOLIB_ERR_NONE)
+        applyTempCompensation();
 
     applyCustomLfPaTable(getFreq());
 
@@ -389,6 +406,11 @@ template <typename T> bool LR20x0Interface<T>::reconfigure()
         LOG_INFO("LR20x0 recovered after re-init");
     }
 
+    // setSpreadingFactor/setBandwidth/setCodingRate each re-run setLoRaModulationParams(), so reapply
+    // the temperature compensation before we resume receiving.
+    if (standbySuccess)
+        applyTempCompensation();
+
     startReceive();
     lr20x0LastFreqMHz = freq;
     return reconfigureSuccess;
@@ -465,6 +487,8 @@ template <typename T> bool LR20x0Interface<T>::fullBegin(float freq)
             RECORD_CRITICALERROR(meshtastic_CriticalErrorCode_INVALID_RADIO_SETTING);
             return false;
         }
+
+        applyTempCompensation();
 
 #ifdef LR2021_DIO_AS_RF_SWITCH
         lora.setRfSwitchTable(lr20x0_rfswitch_dio_pins, lr20x0_rfswitch_table);
@@ -569,6 +593,46 @@ template <typename T> void LR20x0Interface<T>::setStandby()
 {
     int16_t err = trySetStandby();
     assert(err == RADIOLIB_ERR_NONE);
+}
+
+template <typename T> void LR20x0Interface<T>::applyTempCompensation()
+{
+    const bool tcxo = lora.tcxoVoltage != RadioLibTCXOVoltage_t::VoltageNone;
+    const uint8_t mode = lr2021TempCompMode(tcxo, lr20x0TempCompMode());
+    if (mode == RADIOLIB_LR2021_TEMP_COMP_DISABLED) {
+        if (!tempCompLogged) {
+            LOG_INFO("LR2021 temperature compensation off%s", tcxo ? " (TCXO fitted)" : "");
+            tempCompLogged = true;
+        }
+        return;
+    }
+    int16_t err;
+    const char *sensor;
+#if ARCH_PORTDUINO
+    if (portduino_config.lr2021_ntc_ratio > 0) {
+        err = lora.setTempCompensationNTC(mode, portduino_config.lr2021_ntc_ratio, portduino_config.lr2021_ntc_beta_k,
+                                          portduino_config.lr2021_ntc_delay);
+        sensor = "NTC";
+    } else {
+        err = lora.setTempCompensationInternal(mode);
+        sensor = "internal";
+    }
+#elif defined(LR2021_NTC_RATIO) && defined(LR2021_NTC_BETA_K) && defined(LR2021_NTC_DELAY)
+    err = lora.setTempCompensationNTC(mode, LR2021_NTC_RATIO, LR2021_NTC_BETA_K, LR2021_NTC_DELAY);
+    sensor = "NTC";
+#else
+    err = lora.setTempCompensationInternal(mode);
+    sensor = "internal";
+#endif
+    if (err == RADIOLIB_ERR_NONE) {
+        if (!tempCompLogged) {
+            LOG_INFO("LR2021 temperature compensation mode %u (%s), chip %.1f C", mode, sensor,
+                     lora.getTemperature(RADIOLIB_LR2021_TEMP_SOURCE_XOSC));
+            tempCompLogged = true;
+        }
+    } else {
+        LOG_WARN("LR2021 temperature compensation mode %u failed %s%d", mode, radioLibErr, err);
+    }
 }
 
 /**
