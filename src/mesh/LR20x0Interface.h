@@ -104,7 +104,11 @@ template <class T> class LR20x0Interface : public RadioLibInterface
     uint8_t getCadSymbolCountSubGhz() const override { return 4; }
     uint8_t getCadSymbolCountWideLora() const override { return 8; }
 
-    bool tempCompLogged = false;
+    // Bench instrumentation: last compensation result, appended to every temperature log line.
+    uint8_t tempCompMode = 0;
+    const char *tempCompSensor = "off";
+    int16_t tempCompErr = RADIOLIB_ERR_NONE;
+    bool tempCompTcxo = false;
 
     /** Empty the TX FIFO of anything an earlier TX left behind, then hand the packet to RadioLib */
     int16_t launchTransmit(size_t numbytes) override;

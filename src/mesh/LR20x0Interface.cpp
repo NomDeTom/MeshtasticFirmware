@@ -600,9 +600,9 @@ template <typename T> void LR20x0Interface<T>::logTemperature(const char *when)
     if (when && when[0] == 'b') { // before TX, already in standby
         const float temp = lora.getTemperature(RADIOLIB_LR2021_TEMP_SOURCE_XOSC);
         if (temp == 0.0f)
-            LOG_DEBUG("LR2021 temp read failed (%s)", when);
+            LOG_DEBUG("LR2021 temp read failed (%s) comp=%u %s err=%d", when, tempCompMode, tempCompSensor, tempCompErr);
         else
-            LOG_DEBUG("LR2021 temp: %.2f C (%s)", temp, when);
+            LOG_DEBUG("LR2021 temp: %.2f C (%s) comp=%u %s err=%d", temp, when, tempCompMode, tempCompSensor, tempCompErr);
         return;
     }
     RadioSequence seq(this);
@@ -613,9 +613,9 @@ template <typename T> void LR20x0Interface<T>::logTemperature(const char *when)
     }
     const float temp = lora.getTemperature(RADIOLIB_LR2021_TEMP_SOURCE_XOSC);
     if (temp == 0.0f)
-        LOG_DEBUG("LR2021 temp read failed (%s)", when);
+        LOG_DEBUG("LR2021 temp read failed (%s) comp=%u %s err=%d", when, tempCompMode, tempCompSensor, tempCompErr);
     else
-        LOG_DEBUG("LR2021 temp: %.2f C (%s)", temp, when);
+        LOG_DEBUG("LR2021 temp: %.2f C (%s) comp=%u %s err=%d", temp, when, tempCompMode, tempCompSensor, tempCompErr);
     startReceive();
 }
 
@@ -645,11 +645,12 @@ template <typename T> void LR20x0Interface<T>::applyTempCompensation()
 {
     const bool tcxo = lora.tcxoVoltage != RadioLibTCXOVoltage_t::VoltageNone;
     const uint8_t mode = lr2021TempCompMode(tcxo, lr20x0TempCompMode());
+    tempCompTcxo = tcxo;
+    tempCompMode = mode;
     if (mode == RADIOLIB_LR2021_TEMP_COMP_DISABLED) {
-        if (!tempCompLogged) {
-            LOG_INFO("LR2021 temperature compensation off%s", tcxo ? " (TCXO fitted)" : "");
-            tempCompLogged = true;
-        }
+        tempCompSensor = "off";
+        tempCompErr = RADIOLIB_ERR_NONE;
+        LOG_INFO("LR2021 temperature compensation off%s", tcxo ? " (TCXO fitted)" : "");
         return;
     }
     int16_t err;
@@ -670,12 +671,11 @@ template <typename T> void LR20x0Interface<T>::applyTempCompensation()
     err = lora.setTempCompensationInternal(mode);
     sensor = "internal";
 #endif
+    tempCompSensor = sensor;
+    tempCompErr = err;
     if (err == RADIOLIB_ERR_NONE) {
-        if (!tempCompLogged) {
-            LOG_INFO("LR2021 temperature compensation mode %u (%s), chip %.1f C", mode, sensor,
-                     lora.getTemperature(RADIOLIB_LR2021_TEMP_SOURCE_XOSC));
-            tempCompLogged = true;
-        }
+        LOG_INFO("LR2021 temperature compensation mode %u (%s), err %d, chip %.1f C", mode, sensor, err,
+                 lora.getTemperature(RADIOLIB_LR2021_TEMP_SOURCE_XOSC));
     } else {
         LOG_WARN("LR2021 temperature compensation mode %u failed %s%d", mode, radioLibErr, err);
     }
