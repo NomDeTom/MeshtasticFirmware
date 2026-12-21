@@ -10,8 +10,7 @@ int16_t LR2021Patched::standby()
 {
     const int16_t res = LR2021::standby();
     if (patchPending && res == RADIOLIB_ERR_NONE) {
-        patchPending = false;
-        (void)loadPatch(); // a failure is logged and begin() carries on with the ROM firmware
+        (void)loadPatch(); // consumes the armed request; a failure is logged and begin() carries on with the ROM firmware
     }
     return res;
 }
@@ -31,17 +30,43 @@ int16_t LR2021Patched::readPatchState(uint32_t &magic, uint32_t &typeVersion)
 
 int16_t LR2021Patched::loadPatch()
 {
+    patchPending = false; // whichever path calls loadPatch() consumes the armed request
+
     // The ROM version picks the image (DS 22.3.1: LR2021 is 0x01 0x18); RadioLib's getVersion() is private
     uint8_t fw[2] = {0};
     (void)SPIcommand(RADIOLIB_LR2021_CMD_GET_VERSION, false, fw, sizeof(fw));
 
-    // What the chip holds before we write anything, to see whether a part ever comes up already patched
+    const uint32_t wantedVersionWord = LR2021_PRAM_IMAGE[1];
+    const uint32_t wantedTypeVersion = wantedVersionWord >> 8;
+
+    // Read the chip's state before writing: never overwrite a running patch. Skip the wanted patch,
+    // and refuse a different running patch.
     uint32_t magicBefore = 0;
     uint32_t versionWordBefore = 0;
-    if (readPatchState(magicBefore, versionWordBefore) == RADIOLIB_ERR_NONE)
-        LOG_INFO("LR2021 FW 0x%02x%02x, before PRAM load: magic 0x%08x, type/version word 0x%08x%s", fw[0], fw[1],
-                 (unsigned)magicBefore, (unsigned)versionWordBefore,
-                 magicBefore == RADIOLIB_LR2021_PRAM_LOADED_MAGIC ? " (a patch is already running)" : "");
+    const int16_t readState = readPatchState(magicBefore, versionWordBefore);
+    if (readState != RADIOLIB_ERR_NONE) {
+        LOG_ERROR("LR2021 FW 0x%02x%02x PRAM state read failed, err %d; not loading over an unknown state", fw[0], fw[1],
+                  readState);
+        return readState;
+    }
+    const bool wantedRunning = magicBefore == RADIOLIB_LR2021_PRAM_LOADED_MAGIC && (versionWordBefore >> 8) == wantedTypeVersion;
+    LOG_INFO("LR2021 FW 0x%02x%02x, before PRAM load: magic 0x%08x, type/version word 0x%08x%s", fw[0], fw[1],
+             (unsigned)magicBefore, (unsigned)versionWordBefore,
+             magicBefore == RADIOLIB_LR2021_PRAM_LOADED_MAGIC
+                 ? (wantedRunning ? " (the wanted patch is already running)" : " (another patch is already running)")
+                 : "");
+    if (wantedRunning) {
+        LOG_INFO("LR2021 FW 0x%02x%02x, PRAM type 0x%02x version 0x%02x already running", fw[0], fw[1],
+                 (unsigned)((versionWordBefore >> 16) & 0xFF), (unsigned)((versionWordBefore >> 8) & 0xFF));
+        return RADIOLIB_ERR_NONE;
+    }
+    if (magicBefore == RADIOLIB_LR2021_PRAM_LOADED_MAGIC) {
+        LOG_ERROR("LR2021 FW 0x%02x%02x, PRAM type 0x%02x version 0x%02x is already running; not reloading a different "
+                  "patch over it (wanted type 0x%02x version 0x%02x)",
+                  fw[0], fw[1], (unsigned)((versionWordBefore >> 16) & 0xFF), (unsigned)((versionWordBefore >> 8) & 0xFF),
+                  (unsigned)((wantedVersionWord >> 16) & 0xFF), (unsigned)((wantedVersionWord >> 8) & 0xFF));
+        return RADIOLIB_ERR_UNKNOWN;
+    }
 
     // RadioLib's writeRegMem32() is private, and its shared write path sends one stray byte after an LR2021's 24-bit
     // address frame. Send the exact frame instead, in Semtech's 32-word blocks.
@@ -79,6 +104,11 @@ int16_t LR2021Patched::loadPatch()
     } else if (magic != RADIOLIB_LR2021_PRAM_LOADED_MAGIC) {
         LOG_ERROR("LR2021 FW 0x%02x%02x PRAM not running after load, magic 0x%08x; running the ROM firmware", fw[0], fw[1],
                   (unsigned)magic);
+        res = RADIOLIB_ERR_UNKNOWN;
+    } else if ((versionWord >> 8) != wantedTypeVersion) {
+        LOG_ERROR("LR2021 FW 0x%02x%02x PRAM type 0x%02x version 0x%02x does not match wanted type 0x%02x version 0x%02x", fw[0],
+                  fw[1], (unsigned)((versionWord >> 16) & 0xFF), (unsigned)((versionWord >> 8) & 0xFF),
+                  (unsigned)((wantedVersionWord >> 16) & 0xFF), (unsigned)((wantedVersionWord >> 8) & 0xFF));
         res = RADIOLIB_ERR_UNKNOWN;
     } else {
         LOG_INFO("LR2021 FW 0x%02x%02x, PRAM type 0x%02x version 0x%02x loaded", fw[0], fw[1],

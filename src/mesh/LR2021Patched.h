@@ -15,13 +15,14 @@ class LR2021Patched : public LR2021
     using LR2021::standby;
     int16_t standby() override;
 
-    /// Load the patch at the next standby(), which in begin() is the first command after the reset
+    /// Load the patch at the next standby() (in begin(), the first command after the reset) or the next loadPatch()
     void armPatchLoad() { patchPending = true; }
 
     /// True if an armed load never ran
     bool patchLoadPending() const { return patchPending; }
 
-    /// Write, activate and check the patch now; logs the outcome. The chip still works without it.
+    /// Write, activate and check the patch now unless a patch is already running; logs the outcome. The chip still
+    /// works without it.
     int16_t loadPatch();
 
   private:
