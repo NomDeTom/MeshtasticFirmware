@@ -144,14 +144,14 @@ void test_tag_stays_in_front_of_the_code()
 // Both arms of a ternary and a variable are only known at run time, whatever their lengths.
 void test_run_time_format_stays_text()
 {
-    const bool muted = logCapture.lines.empty();
+    const bool first = logCapture.lines.empty(); // true, but only known when it runs
     const char *variable = "from a variable %d";
-    LOG_INFO(muted ? "Unmuted %d" : "Muted %d", 1);
-    LOG_INFO(muted ? "same length A %d" : "same length B %d", 2);
+    LOG_INFO(first ? "Unmuted %d" : "Muted %d", 1);
+    LOG_INFO(first ? "same length A %d" : "same length B %d", 2);
     LOG_INFO(variable, 3);
 
     TEST_ASSERT_EQUAL_STRING("Unmuted %d", logCapture.lines[0].format);
-    TEST_ASSERT_EQUAL_STRING("same length B %d", logCapture.lines[1].format);
+    TEST_ASSERT_EQUAL_STRING("same length A %d", logCapture.lines[1].format);
     TEST_ASSERT_EQUAL_PTR(variable, logCapture.lines[2].format);
 }
 

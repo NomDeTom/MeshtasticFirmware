@@ -124,7 +124,7 @@ class DecodeTest(unittest.TestCase):
         self.assertEqual(self.decode(line), "[TM] \x1b[33m3 dropped")
 
     def test_unknown_code_keeps_its_values(self):
-        line = '[Router] ~zzzzzz "a" 5\n'
+        line = '[Router] ~zzzzz3 "a" 5\n'
         self.assertEqual(self.decode(line), line)
 
     def test_values_that_do_not_fit_are_reported_not_guessed(self):
@@ -178,7 +178,7 @@ class StreamTest(unittest.TestCase):
             f"INFO  {head}{heard}\n{reset}"
             f"DEBUG {head}plain text 5%\n{reset}"
             f"DEBUG {head}{coded('D', 'idle')}\n{reset}"
-            f"DEBUG {head}~zzzzzz 4\n{reset}"
+            f"DEBUG {head}~zzzzz3 4\n{reset}"
             "\xff boot noise\n"
             f'INFO  {head}{coded("I", "heard %s at %d dB", " " + chr(34) + "cut")}'
         )
@@ -197,7 +197,7 @@ class StreamTest(unittest.TestCase):
         self.assertIn("\x1b[32mheard a b at -3 dB", lines[0])
         self.assertIn("plain text 5%", lines[1])
         self.assertIn("\x1b[32midle", lines[2])
-        self.assertIn("\x1b[32m~zzzzzz 4", lines[3])
+        self.assertIn("\x1b[32m~zzzzz3 4", lines[3])
         self.assertIn("boot noise", lines[4])
         self.assertIn('"cut', lines[5])
         self.assertIn("values do not fit", lines[5])
@@ -295,6 +295,17 @@ class ListTest(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn(f"  {coded('I', 'two %s')}", out)
         self.assertNotIn(f"  {coded('I', 'one')}", out)
+
+    def test_destructor_names_are_not_codes(self):
+        listed = self.write("list.csv", rows_for(("I", "one")))
+        image = self.dir / "firmware.bin"
+        image.write_bytes(f'\0{coded("I", "one")}\0~String\0~Stream\0'.encode())
+        status, out, err = run("check", listed, image)
+        self.assertEqual(status, 0, out + err)
+
+    def test_every_code_ends_in_one_of_four_characters(self):
+        for number in range(200):
+            self.assertIn(log_codes.code_of("I", str(number))[5], "0123")
 
     def test_source_file_is_found_for_joined_and_tagged_literals(self):
         src = self.dir / "src"

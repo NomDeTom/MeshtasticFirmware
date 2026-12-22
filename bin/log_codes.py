@@ -17,16 +17,19 @@ ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_"
 FIELDS = ("code", "level", "format", "source")
 LEVELS = "DIWE"
 
-CODE = re.compile(r"~([0-9A-Za-z_-]{6})(?![0-9A-Za-z_-])")
+# The sixth character holds the last two bits of the hash, so it is 0-3. That also keeps a
+# destructor name in an image or a log, such as "~String", from being taken for a code.
+PATTERN = r"~([0-9A-Za-z_-]{5}[0-3])"
+CODE = re.compile(PATTERN + r"(?![0-9A-Za-z_-])")
 # In an image a coded string ends there, or goes on with its first specifier.
-IMAGE_CODE = re.compile(rb'~([0-9A-Za-z_-]{6})(?=\x00| "?%)')
+IMAGE_CODE = re.compile(PATTERN.encode() + rb'(?=\x00| "?%)')
 # logcode::Msg<level, format...>::value, as mangled by GCC and Clang.
 SYMBOL = re.compile(rb"_ZN7logcode3MsgILc(n?\d+)EJ((?:Lcn?\d+E)*)EE5valueE")
 SPECIFIER = re.compile(r"%[-+ #0-9.*'hljztLq]*[A-Za-z%]")
 ANSI = re.compile("(\x1b\\[[0-9;]*m)")
 # A message's values end at the end of the line or at the next code. Quotes in a value are not
 # escaped on the device, so a value spelling out a whole such ending is read as one.
-END = r"(?=\s*$|\s*~[0-9A-Za-z_-]{6}(?![0-9A-Za-z_-]))"
+END = r"(?=\s*$|\s*~[0-9A-Za-z_-]{5}[0-3](?![0-9A-Za-z_-]))"
 NUMBERS = {
     "d": r"[-+]?\d+",
     "i": r"[-+]?\d+",
