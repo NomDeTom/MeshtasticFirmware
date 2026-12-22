@@ -3,6 +3,7 @@
 #include "CryptoEngine.h"
 #include "HardwareRNG.h"
 #include "MeshService.h"
+#include "RadioPathService.h"
 #include "UptimeClock.h"
 #include "gps/RTC.h"
 #include "graphics/draw/MenuHandler.h"
@@ -82,6 +83,12 @@ AdminMessageHandleResult KeyVerificationModule::handleAdminMessageForModule(cons
 
 bool KeyVerificationModule::handleReceivedProtobuf(const meshtastic_MeshPacket &mp, meshtastic_KeyVerification *r)
 {
+    return handleReceivedProtobuf(mp, r, RxContext{});
+}
+
+bool KeyVerificationModule::handleReceivedProtobuf(const meshtastic_MeshPacket &mp, meshtastic_KeyVerification *r,
+                                                   const RxContext &rx)
+{
     // No refresh here: this runs before the sender is checked, so any node could hold the session open.
     updateState(false);
     // Note: pki_encrypted is not required here. The first response (M2) may arrive channel-encrypted in
@@ -118,6 +125,8 @@ bool KeyVerificationModule::handleReceivedProtobuf(const meshtastic_MeshPacket &
             service->sendClientNotification(cn);
         }
         LOG_INFO("Received hash2");
+        if (rxContextIsValid(rx))
+            currentRemoteRx = rx;
         currentNonceTimestamp = getTime(); // the protocol advanced, so extend the deadline
         currentState = KEY_VERIFICATION_SENDER_AWAITING_NUMBER;
         return true;
@@ -158,6 +167,8 @@ bool KeyVerificationModule::handleReceivedProtobuf(const meshtastic_MeshPacket &
                 service->sendClientNotification(cn);
             }
 
+            if (rxContextIsValid(rx))
+                currentRemoteRx = rx;
             currentNonceTimestamp = getTime(); // the protocol advanced, so extend the deadline
             currentState = KEY_VERIFICATION_RECEIVER_AWAITING_USER;
             return true;
@@ -197,6 +208,7 @@ bool KeyVerificationModule::sendInitialRequest(NodeNum remoteNode)
     currentNonceTimestamp = getTime();
     sessionStartedMs = Time::getMillis(); // the clock Throttle compares it against in updateState()
     currentRemoteNode = remoteNode;
+    currentRemoteRx = RxContext{};
     meshtastic_KeyVerification KeyVerification = meshtastic_KeyVerification_init_zero;
     KeyVerification.nonce = currentNonce;
     KeyVerification.hash2.size = 0;
@@ -244,6 +256,12 @@ meshtastic_MeshPacket *KeyVerificationModule::allocReply()
     sessionStartedMs = Time::getMillis(); // the clock Throttle compares it against in updateState()
     sessionFromRemote = true;
     currentState = KEY_VERIFICATION_RECEIVER_AWAITING_HASH1;
+    currentRemoteRx = RxContext{};
+    if (currentRequest) {
+        const RxContext reqRx = radioPathService.rxContextFor(currentRequest);
+        if (rxContextIsValid(reqRx))
+            currentRemoteRx = reqRx;
+    }
 
     auto req = *currentRequest;
     const auto &p = req.decoded;
@@ -394,6 +412,19 @@ void KeyVerificationModule::processSecurityNumber(uint32_t incomingNumber)
     p->pki_encrypted = true;
     p->decoded.want_response = true;
     p->priority = meshtastic_MeshPacket_Priority_HIGH;
+    if (rxContextIsValid(currentRemoteRx)) {
+        if (!radioPathService.validateRxContext(currentRemoteRx)) {
+            LOG_WARN("Drop key verification follow-on: stale arrival path");
+            packetPool.release(p);
+            return;
+        }
+        const ChannelIndex channelIndex = radioPathService.channelForPath(currentRemoteRx.path, p->channel);
+        if (!radioPathService.bindPacket(p, currentRemoteRx.path, channelIndex)) {
+            LOG_WARN("Drop key verification follow-on: no arrival path");
+            packetPool.release(p);
+            return;
+        }
+    }
     service->sendToMesh(p, RX_SRC_LOCAL, true);
     currentState = KEY_VERIFICATION_SENDER_AWAITING_USER;
     // The menu builds its own copy; a node driven from a client has only this notification to show it.
@@ -451,6 +482,7 @@ void KeyVerificationModule::resetToIdle()
     sessionStartedMs = 0;
     currentSecurityNumber = 0;
     currentRemoteNode = 0;
+    currentRemoteRx = RxContext{};
     currentState = KEY_VERIFICATION_IDLE;
     // Discard any not-yet-verified key learned during this handshake; on reject/timeout it is never trusted.
     crypto->clearPendingPublicKey();
@@ -508,7 +540,8 @@ void KeyVerificationModule::commitVerifiedRemoteNode()
         nodeDB->commitRemoteKey(currentRemoteNode, node->public_key.bytes, NodeDB::KeyCommitTrust::ManuallyVerified);
     LOG_INFO("Node 0x%08x manually verified with security number %u", currentRemoteNode, currentSecurityNumber);
     if (nodeInfoModule)
-        nodeInfoModule->sendOurNodeInfo(currentRemoteNode, false, node->channel, true);
+        nodeInfoModule->sendOurNodeInfo(currentRemoteNode, false, node->channel, true,
+                                        rxContextIsValid(currentRemoteRx) ? &currentRemoteRx : nullptr);
     resetToIdle(); // the session is over; also clears the pending key
     // Persist the committed key and verified flag so manual verification survives a reboot.
     nodeDB->saveToDisk(SEGMENT_NODEDATABASE);
