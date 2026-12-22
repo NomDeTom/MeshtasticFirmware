@@ -162,9 +162,19 @@ jobs:
           retention-days: 30
 
   esp32:
-    name: heltec-v3 all four coded
+    name: heltec-v3 ${{ matrix.set }}
     runs-on: ubuntu-26.04
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - set: "off"
+            flags: ""
+          - set: all
+            flags: >-
+              -DMESHTASTIC_LOG_CODE_DEBUG=1 -DMESHTASTIC_LOG_CODE_INFO=1
+              -DMESHTASTIC_LOG_CODE_WARN=1 -DMESHTASTIC_LOG_CODE_ERROR=1
     steps:
       - uses: actions/checkout@v7
         with:
@@ -174,22 +184,21 @@ jobs:
 
       - name: Build
         env:
-          PLATFORMIO_BUILD_FLAGS: >-
-            -DMESHTASTIC_LOG_CODE_DEBUG=1 -DMESHTASTIC_LOG_CODE_INFO=1
-            -DMESHTASTIC_LOG_CODE_WARN=1 -DMESHTASTIC_LOG_CODE_ERROR=1
+          PLATFORMIO_BUILD_FLAGS: ${{ matrix.flags }}
         run: |
           set -o pipefail
           pio run -e heltec-v3 2>&1 | tee build.log
           {
             echo '```'
             grep -E '^(RAM|Flash):|messages,|codes,|SUCCESS' build.log
+            stat -c '%s %n' .pio/build/heltec-v3/firmware-*.bin
             echo '```'
-          } >>"$GITHUB_STEP_SUMMARY"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: esp32-heltec-v3-all
+          name: esp32-heltec-v3-${{ matrix.set }}
           path: |
             build.log
             .pio/build/heltec-v3/*.csv
