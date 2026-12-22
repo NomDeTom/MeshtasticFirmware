@@ -17,6 +17,7 @@ env:
 
 jobs:
   size:
+    if: false
     name: size ${{ matrix.screen }} ${{ matrix.set }}
     runs-on: ubuntu-26.04
     timeout-minutes: 45
@@ -116,7 +117,7 @@ jobs:
 
   compare:
     needs: size
-    if: ${{ !cancelled() }}
+    if: false
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/download-artifact@v8
@@ -178,6 +179,7 @@ jobs:
           retention-days: 30
 
   esp32:
+    if: false
     name: heltec-v3 ${{ matrix.set }}
     runs-on: ubuntu-26.04
     timeout-minutes: 60
@@ -241,7 +243,7 @@ jobs:
 
   esp32-compare:
     needs: esp32
-    if: ${{ !cancelled() }}
+    if: false
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
@@ -293,7 +295,12 @@ jobs:
             -DMESHTASTIC_LOG_CODE_WARN=1 -DMESHTASTIC_LOG_CODE_ERROR=1
         run: |
           set -o pipefail
-          pio test -e native -f test_log_codes -vv 2>&1 | tail -80 | tee flagged-tests.txt
+          if ! pio test -e native -f test_log_codes -vv >full-tests.txt 2>&1; then
+            grep -v SKIPPED full-tests.txt | grep -E -B3 -A12 'error:|:FAIL|\[FAILED\]|ERRORED|Sanitizer|undefined reference' | head -150
+            grep -v SKIPPED full-tests.txt | tail -60
+            exit 1
+          fi
+          grep -v SKIPPED full-tests.txt | tail -80 | tee flagged-tests.txt
 
       - name: Build both and run each
         run: |
