@@ -43,6 +43,11 @@ struct Console {
 #define LOG(letter, fmt, ...) DEBUG_PORT.log("LOG", fmt, ##__VA_ARGS__)
 #endif
 
+// Its destructor's name is in the debug information, and looks like a code.
+struct SX1262 {
+    virtual ~SX1262() {}
+} radio;
+
 template <class T> void fromTemplate(T value)
 {
     LOG('D', "template value %d", static_cast<int>(value));
@@ -333,7 +338,7 @@ class RoundTripTest(unittest.TestCase):
         for name, flags in (("text", []), ("coded", ["-DCODED"])):
             binary = cls.dir / name
             subprocess.run(
-                ["g++", "-std=gnu++20", "-Os", "-I", str(ROOT / "src"), str(source)]
+                ["g++", "-std=gnu++20", "-Os", "-g", "-I", str(ROOT / "src"), str(source)]
                 + flags
                 + ["-o", str(binary)],
                 check=True,
@@ -373,8 +378,16 @@ class RoundTripTest(unittest.TestCase):
         self.assertEqual(strip(decoded), strip([line for line in text if line]))
         self.assertTrue(any(line.startswith("LOG | pointer 0x") for line in decoded))
 
-    def test_long_text_is_not_in_the_coded_binary(self):
+    def test_debug_information_is_not_searched(self):
         data = self.binary["coded"].read_bytes()
+        self.assertIn(b"\0~SX1262\0", data)
+        self.assertNotIn(b"SX1262", log_codes.IMAGE_CODE.findall(log_codes.loaded_bytes(data)))
+        status, out, err = run("check", self.list, self.binary["coded"])
+        self.assertEqual(status, 0, out + err)
+        self.assertIn(": 15 codes, 0 not in the list", out)
+
+    def test_long_text_is_not_in_the_coded_binary(self):
+        data = log_codes.loaded_bytes(self.binary["coded"].read_bytes())
         self.assertNotIn(b"is on slot %u, not its default", data)
         self.assertIn(b'~ukobk1 "%s" %u %u %u\0', data)
 

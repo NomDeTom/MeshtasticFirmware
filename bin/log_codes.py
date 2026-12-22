@@ -10,6 +10,7 @@
 import argparse
 import csv
 import re
+import struct
 import sys
 from pathlib import Path
 
@@ -104,6 +105,26 @@ def symbol_messages(data):
     for level, chars in SYMBOL.findall(data):
         fmt = bytes(byte(n) for n in re.findall(rb"Lc(n?\d+)E", chars))
         yield chr(byte(level)), fmt.decode("utf-8", "surrogateescape")
+
+
+def loaded_bytes(data):
+    """What an ELF file puts on the device, without debug information; any other file as it is."""
+    if data[:4] != b"\x7fELF":
+        return data
+    order = "<" if data[5] == 1 else ">"
+    if data[4] == 2:  # 64-bit
+        header, at, sizes = order + "IIQQQQ", 0x28, 0x3A
+    else:
+        header, at, sizes = order + "IIIIII", 0x20, 0x2E
+    table = struct.unpack_from(header[0] + header[4], data, at)[0]
+    entry, count = struct.unpack_from(order + "HH", data, sizes)
+    parts = []
+    for index in range(count):
+        fields = struct.unpack_from(header, data, table + index * entry)
+        _, kind, flags, _, offset, size = fields
+        if flags & 2 and kind != 8:  # SHF_ALLOC, and not SHT_NOBITS
+            parts.append(data[offset : offset + size])
+    return b"\0".join(parts)
 
 
 def unescape(literal):
@@ -250,7 +271,8 @@ def cmd_check(args):
     rows = read_list(args.list)
     failed = False
     for image in args.image:
-        found = {m.decode() for m in IMAGE_CODE.findall(Path(image).read_bytes())}
+        data = loaded_bytes(Path(image).read_bytes())
+        found = {m.decode() for m in IMAGE_CODE.findall(data)}
         missing = sorted(found - rows.keys())
         print(f"{image}: {len(found)} codes, {len(missing)} not in the list")
         for code in missing:
