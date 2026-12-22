@@ -1,175 +1,234 @@
 name: Build One Target
 
+# Throwaway size measurements for the log codes. Do not merge.
 on:
   workflow_dispatch:
-    inputs:
-      # trunk-ignore(checkov/CKV_GHA_7)
-      target:
-        type: string
-        required: false
-        description: Choose the target board, e.g. nrf52_promicro_diy_tcxo. If blank, will find available targets.
-      arch:
-        type: choice
-        options:
-          - all
-          - esp32
-          - esp32s3
-          - esp32c3
-          - esp32c6
-          - nrf52840
-          - rp2040
-          - rp2350
-          - stm32
-        description: Choose an arch to limit the search, or 'all' to search all architectures.
-        default: all
 
-permissions: read-all
+permissions:
+  contents: read
+
+env:
+  BASE: 1555946ec3c31d0e8ca6ac8e47f3f17dd7091f7e
+  NRF_ENV: nrf52_promicro_diy_tcxo
 
 jobs:
-  find-targets:
+  size:
+    name: size ${{ matrix.screen }} ${{ matrix.set }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        arch:
-          - all
-    runs-on: ubuntu-26.04
+        screen: [screen, noscreen]
+        set:
+          [
+            develop,
+            "off",
+            debug,
+            info,
+            warn,
+            error,
+            debug+info,
+            debug+info+warn,
+            all,
+          ]
+    env:
+      SCREEN: ${{ matrix.screen }}
+      SET: ${{ matrix.set }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      # Every job reports develop's hash, so the version string is the same in all images.
+      - name: Choose the sources
+        run: |
+          if [ "$SET" = develop ]; then
+            git checkout -q "$BASE"
+            git submodule update -q --init --recursive
+          else
+            git reset -q --soft "$BASE"
+          fi
+          git rev-parse --short=7 HEAD
+          git status --short | head -30
+
       - uses: actions/setup-python@v7
         with:
           python-version: "3.14"
-          cache: pip
-      - run: pip install -U platformio
-      - name: Generate matrix
-        id: jsonStep
-        env:
-          BUILDTARGET: ${{ inputs.target }}
-          MATRIXARCH: ${{ inputs.arch }}
-        run: |
-          TARGETS=$(./bin/generate_ci_matrix.py ${{matrix.arch}} --level extra)
-          if [ "$BUILDTARGET" = "" ]; then
-            echo "Name: $GITHUB_REF_NAME" >> $GITHUB_STEP_SUMMARY
-            echo "Base: $GITHUB_BASE_REF" >> $GITHUB_STEP_SUMMARY
-            echo "Arch: $MATRIXARCH" >> $GITHUB_STEP_SUMMARY
-            echo "Ref: $GITHUB_REF" >> $GITHUB_STEP_SUMMARY
-            echo "## 🎯 The following target boards are available to build:" >> $GITHUB_STEP_SUMMARY
-            echo "| Platform | Board |" >> $GITHUB_STEP_SUMMARY
-            echo "| -------- | ----- |" >> $GITHUB_STEP_SUMMARY
-            echo $TARGETS | jq -r 'sort_by(.board) | sort_by(.platform) |.[] | "| " + .platform + " | " + .board + " |" ' >> $GITHUB_STEP_SUMMARY
-          else
-            echo "We build this one:" >> $GITHUB_STEP_SUMMARY
-            ARCH=$(echo "$TARGETS" | jq --arg BUILDTARGET "$BUILDTARGET" -r '.[] | select(.board==$BUILDTARGET) | .platform')
-            echo "| Platform | Board |" >> $GITHUB_STEP_SUMMARY
-            echo "| -------- | ----- |" >> $GITHUB_STEP_SUMMARY
-            echo "| $ARCH | "$BUILDTARGET" |" >> $GITHUB_STEP_SUMMARY
-            echo "" >> $GITHUB_STEP_SUMMARY
-            if [[ "$ARCH" == "" ]]; then
-              echo "## ❌ Error: Target "$BUILDTARGET" not found!" >> $GITHUB_STEP_SUMMARY
-            else
-              echo "## ✅ Target "$BUILDTARGET" found, proceeding to build." >> $GITHUB_STEP_SUMMARY
-            fi
-            echo "You may need to refresh this page to make the built firmware appear below." >> $GITHUB_STEP_SUMMARY
-            echo "arch=$ARCH" >> $GITHUB_OUTPUT
-          fi
-    outputs:
-      arch: ${{ steps.jsonStep.outputs.arch }}
 
-  version:
-    if: ${{ inputs.target != '' }}
+      - run: pip install platformio==6.2.0
+
+      - name: Build and measure
+        run: |
+          flags=""
+          if [ "$SCREEN" = noscreen ]; then flags="-DMESHTASTIC_EXCLUDE_SCREEN=1"; fi
+          case "$SET" in
+            develop | off) levels="" ;;
+            all) levels="DEBUG INFO WARN ERROR" ;;
+            *) levels=$(echo "$SET" | tr 'a-z+' 'A-Z ') ;;
+          esac
+          for level in $levels; do flags="$flags -DMESHTASTIC_LOG_CODE_${level}=1"; done
+          echo "PLATFORMIO_BUILD_FLAGS=$flags"
+
+          set +e
+          PLATFORMIO_BUILD_FLAGS="$flags" pio run -e "$NRF_ENV" 2>&1 | tee build.log
+          rc=${PIPESTATUS[0]}
+          set -e
+
+          flash=$(sed -n 's/^Flash:.*used \([0-9]*\) bytes.*/\1/p' build.log | tail -1)
+          ram=$(sed -n 's/^RAM:.*used \([0-9]*\) bytes.*/\1/p' build.log | tail -1)
+          end=$(sed -n 's/.*image ends at \(0x[0-9A-F]*\).*/\1/p' build.log | tail -1)
+          over=$(sed -n 's/.*overflowed by \([0-9]*\) bytes.*/\1/p' build.log | tail -1)
+
+          mkdir -p out
+          cp build.log out/
+          for f in .pio/build/"$NRF_ENV"/firmware-*.{elf,hex,csv}; do
+            if [ -f "$f" ]; then cp "$f" out/; fi
+          done
+          jq -n --arg set "$SET" --arg screen "$SCREEN" --arg flags "$flags" --arg rc "$rc" \
+            --arg flash "$flash" --arg ram "$ram" --arg end "$end" --arg over "$over" \
+            '{set: $set, screen: $screen, flags: $flags, rc: $rc, flash: $flash, ram: $ram, end: $end, over: $over}' \
+            >out/result.json
+          {
+            echo "| screen | set | rc | flash | RAM | image end | over the linker region |"
+            echo "|---|---|---|---|---|---|---|"
+            echo "| $SCREEN | $SET | $rc | $flash | $ram | $end | $over |"
+          } >>"$GITHUB_STEP_SUMMARY"
+
+          # A link that overflows is a result; anything else that fails is not.
+          if [ "$rc" != 0 ] && [ -z "$over" ]; then exit 1; fi
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: size-${{ matrix.screen }}-${{ matrix.set }}
+          path: out/
+          retention-days: 30
+
+  compare:
+    needs: size
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: all
+          pattern: size-*
+
+      - name: Table, and develop against all flags off
+        run: |
+          {
+            echo "| screen | set | rc | flash | RAM | image end | over the linker region |"
+            echo "|---|---|---|---|---|---|---|"
+            jq -r '"| \(.screen) | \(.set) | \(.rc) | \(.flash) | \(.ram) | \(.end) | \(.over) |"' all/*/result.json
+            echo
+          } >>"$GITHUB_STEP_SUMMARY"
+          jq -s . all/*/result.json >results.json
+          cat results.json
+
+          for screen in screen noscreen; do
+            a=$(ls all/size-$screen-develop/*.hex 2>/dev/null || true)
+            b=$(ls all/size-$screen-off/*.hex 2>/dev/null || true)
+            if [ -z "$a" ] || [ -z "$b" ]; then
+              echo "$screen: no HEX to compare" | tee -a compare.txt
+              continue
+            fi
+            objcopy -I ihex -O binary "$a" develop.bin
+            objcopy -I ihex -O binary "$b" off.bin
+            sha256sum "$a" "$b" develop.bin off.bin | tee -a compare.txt
+            if cmp -s "$a" "$b"; then
+              echo "$screen: develop and flags-off HEX are identical" | tee -a compare.txt
+            else
+              echo "$screen: DIFFERENT; sizes $(stat -c %s develop.bin) and $(stat -c %s off.bin)" | tee -a compare.txt
+              echo "differing bytes: $(cmp -l develop.bin off.bin | wc -l)" | tee -a compare.txt
+              cmp -l develop.bin off.bin | head -60 | tee -a compare.txt || true
+            fi
+          done
+          {
+            echo '```'
+            cat compare.txt
+            echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: size-summary
+          path: |
+            results.json
+            compare.txt
+          retention-days: 30
+
+  esp32:
+    name: heltec-v3 all four coded
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
-      - name: Get release version string
-        run: |
-          echo "long=$(./bin/buildinfo.py long)" >> $GITHUB_OUTPUT
-          echo "deb=$(./bin/buildinfo.py deb)" >> $GITHUB_OUTPUT
-        id: version
+        with:
+          submodules: recursive
+
+      - uses: ./.github/actions/setup-base
+
+      - name: Build
         env:
-          BUILD_LOCATION: local
-    outputs:
-      long: ${{ steps.version.outputs.long }}
-      deb: ${{ steps.version.outputs.deb }}
-
-  build:
-    if: ${{ inputs.target != '' && inputs.arch != 'native' }}
-    needs: [version, find-targets]
-    uses: ./.github/workflows/build_firmware.yml
-    with:
-      version: ${{ needs.version.outputs.long }}
-      pio_env: ${{ inputs.target }}
-      platform: ${{ needs.find-targets.outputs.arch }}
-
-  gather-artifacts:
-    permissions:
-      contents: read
-      pull-requests: write
-    runs-on: ubuntu-26.04
-    needs: [version, build]
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v7
-        with:
-          ref: ${{github.event.pull_request.head.ref}}
-          repository: ${{github.event.pull_request.head.repo.full_name}}
-
-      - uses: actions/download-artifact@v8
-        with:
-          path: ./
-          pattern: firmware-*-*
-          merge-multiple: true
-
-      - name: Display structure of downloaded files
-        run: ls -R
-
-      - name: Move files up
-        run: mv -b -t ./ ./bin/device-*.sh ./bin/device-*.bat
-
-      - name: Repackage in single firmware zip
-        uses: actions/upload-artifact@v7
-        with:
-          name: firmware-${{inputs.target}}-${{ needs.version.outputs.long }}
-          overwrite: true
-          path: |
-            ./firmware-*.bin
-            ./firmware-*.uf2
-            ./firmware-*.hex
-            ./firmware-*.zip
-            ./device-*.sh
-            ./device-*.bat
-            ./littlefs-*.bin
-            ./bleota*bin
-            ./Meshtastic_nRF52_factory_erase*.uf2
-          retention-days: 30
-
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: firmware-*-${{ needs.version.outputs.long }}
-          merge-multiple: true
-          path: ./output
-
-      # For diagnostics
-      - name: Show artifacts
-        run: ls -lR
-
-      - name: Device scripts permissions
+          PLATFORMIO_BUILD_FLAGS: >-
+            -DMESHTASTIC_LOG_CODE_DEBUG=1 -DMESHTASTIC_LOG_CODE_INFO=1
+            -DMESHTASTIC_LOG_CODE_WARN=1 -DMESHTASTIC_LOG_CODE_ERROR=1
         run: |
-          chmod +x ./output/device-install.sh || true
-          chmod +x ./output/device-update.sh || true
+          set -o pipefail
+          pio run -e heltec-v3 2>&1 | tee build.log
+          {
+            echo '```'
+            grep -E '^(RAM|Flash):|messages,|codes,|SUCCESS' build.log
+            echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"
 
-      - name: Zip firmware
-        run: zip -j -9 -r ./firmware-${{inputs.target}}-${{ needs.version.outputs.long }}.zip ./output
-
-      - name: Repackage in single elfs zip
-        uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@v7
+        if: always()
         with:
-          name: debug-elfs-${{inputs.target}}-${{ needs.version.outputs.long }}.zip
-          overwrite: true
-          path: ./*.elf
+          name: esp32-heltec-v3-all
+          path: |
+            build.log
+            .pio/build/heltec-v3/*.csv
+            .pio/build/heltec-v3/*.elf
           retention-days: 30
 
-      - uses: scruplelesswizard/comment-artifact@main
-        if: ${{ github.event_name == 'pull_request' }}
+  # A real log from the simulator, built as text and with all four levels coded.
+  sim-log:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
         with:
-          name: firmware-${{inputs.target}}-${{ needs.version.outputs.long }}
-          description: "Download firmware-${{inputs.target}}-${{ needs.version.outputs.long }}.zip. This artifact will be available for 90 days from creation"
-          github-token: ${{ secrets.GITHUB_TOKEN }}
+          submodules: recursive
+
+      - uses: ./.github/actions/setup-native
+
+      - name: Script tests
+        run: python3 bin/test_log_codes.py
+
+      - name: Build both and run each
+        run: |
+          mkdir -p out
+          run_sim() {
+            home=$(mktemp -d)
+            HOME="$home" timeout 25 stdbuf -oL "$1" -s -p 4533 >"$2" 2>&1 || [ $? = 124 ]
+          }
+          pio run -e native
+          cp .pio/build/native/meshtasticd out/meshtasticd-text
+          export PLATFORMIO_BUILD_FLAGS="-DMESHTASTIC_LOG_CODE_DEBUG=1 -DMESHTASTIC_LOG_CODE_INFO=1 -DMESHTASTIC_LOG_CODE_WARN=1 -DMESHTASTIC_LOG_CODE_ERROR=1"
+          pio run -e native
+          cp .pio/build/native/meshtasticd.log-codes.csv out/log-codes.csv
+          run_sim out/meshtasticd-text out/text.log
+          run_sim .pio/build/native/meshtasticd out/coded.log
+          python3 bin/log_codes.py decode out/log-codes.csv out/coded.log >out/decoded.log
+          wc -l out/*.log out/log-codes.csv
+          rm out/meshtasticd-text
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: sim-log
+          path: out/
+          retention-days: 30
