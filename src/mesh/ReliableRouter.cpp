@@ -3,6 +3,8 @@
 #include "Default.h"
 #include "MeshTypes.h"
 #include "NodeDB.h"
+#include "RadioPathHook.h"
+#include "RadioPathService.h"
 #include "UptimeClock.h"
 #include "configuration.h"
 #include "memGet.h"
@@ -36,9 +38,15 @@ ErrorCode ReliableRouter::send(meshtastic_MeshPacket *p)
     const GlobalPacketId key(p);
     const bool retransmitting = p->want_ack;
 
+    TxIntent txIntent;
+    txIntent.localOrigin = isFromUs(p);
+    txIntent.explicitChannel = p->channel != 0;
+    txIntent.channel = p->channel;
+    RadioPathHooks::selectTx(*p, txIntent);
+
     if (p->want_ack) {
         DEBUG_HEAP_BEFORE;
-        auto copy = packetPool.allocCopy(*p);
+        auto copy = packetPool.allocRadioCopy(*p);
         DEBUG_HEAP_AFTER("ReliableRouter::send", copy);
 
         if (copy) {
@@ -47,12 +55,15 @@ ErrorCode ReliableRouter::send(meshtastic_MeshPacket *p)
         }
     }
 
-    /* If we have pending retransmissions, add the airtime of this packet to it, because during that time we cannot receive an
-       (implicit) ACK. Otherwise, we might retransmit too early.
+    /* If we have pending retransmissions, add the airtime of this packet on its selected path to them, because
+       during that time we cannot receive an (implicit) ACK. Otherwise, we might retransmit too early.
      */
-    for (auto i = pending.begin(); i != pending.end(); i++) {
-        if (i->first.id != p->id) {
-            i->second.nextTxMsec += iface->getPacketTime(p);
+    if (iface) {
+        const uint32_t txTime =
+            radioPathService.singlePath() ? iface->getPacketTime(p) : radioPathService.txPacketTimeMsec(*iface, *p);
+        for (auto i = pending.begin(); i != pending.end(); i++) {
+            if (i->first.id != p->id)
+                i->second.nextTxMsec += txTime;
         }
     }
 
@@ -78,13 +89,19 @@ bool ReliableRouter::sameContentAsRecorded(const PendingPacket &old, const mesht
     uint8_t heardChannel = 0;
     meshtastic_MeshPacket scratch = p;
     if (!authenticatedDataFor(p, heard, heardChannel)) {
-        // The MQTT task can replace the cache slot; decode a copy instead, reusing one scratch packet.
-        if (perhapsDecode(&scratch) != DecodeState::DECODE_SUCCESS)
+        PacketContext heardCtx;
+        if (packetPool.lookupPacketContext(&p, heardCtx) == PacketContextLookup::NotPool)
+            return false;
+        const RxContext heardRx = radioPathService.rxContextFor(&p);
+        if (perhapsDecode(&scratch, rxContextIsValid(heardRx) ? &heardRx : nullptr, false, &heardCtx) !=
+            DecodeState::DECODE_SUCCESS)
             return false;
         heard = scratch.decoded;
         heardChannel = scratch.channel;
     }
 
+    if (!old.packet)
+        return false;
     // Reuse the scratch packet for our recorded frame without receive policy: our own frame needs no
     // signature check and must leave NodeDB signer state untouched.
     scratch = *old.packet;
@@ -97,7 +114,11 @@ bool ReliableRouter::sameContentAsRecorded(const PendingPacket &old, const mesht
     memcpy(scratch.encrypted.bytes, old.wire.data(), old.wire.size());
     scratch.encrypted.size = old.wire.size();
     scratch.xeddsa_signed = false;
-    if (perhapsDecode(&scratch, false) != DecodeState::DECODE_SUCCESS)
+    PacketContext oldCtx;
+    if (packetPool.lookupPacketContext(old.packet, oldCtx) == PacketContextLookup::NotPool)
+        return false;
+    const RxContext oldRx = radioPathService.rxContextFor(old.packet);
+    if (perhapsDecode(&scratch, rxContextIsValid(oldRx) ? &oldRx : nullptr, false, &oldCtx) != DecodeState::DECODE_SUCCESS)
         return false;
 #if !MESHTASTIC_EXCLUDE_TRACEROUTE
     if (scratch.decoded.portnum == meshtastic_PortNum_TRACEROUTE_APP) {
@@ -116,46 +137,45 @@ void ReliableRouter::perhapsAckOurRelayedPacket(const meshtastic_MeshPacket *p)
     // Note: do not use getFrom() here, because we want to ignore messages sent from phone
     if (p->from != getNodeNum())
         return;
+    if (radioPathService.hasUnknownRxCapture(p)) {
+        LOG_DEBUG("Ignore implicit ack for 0x%08x from an unknown physical path", p->id);
+        return;
+    }
 
     printPacket("Rx someone rebroadcasting for us", p);
 
-    // We are seeing someone rebroadcast one of our transmissions. If this is the first time we saw
-    // this, cancel any retransmissions we have queued up and generate an internal ack for the
-    // original sending process. Works for a packet we cannot decrypt - notably a PKI DM we
-    // originated, which is opaque to us when overheard - because the exact-frame check needs no decode.
-
-    // This "optimization", does save lots of airtime. For DMs, you also get a real ACK back
-    // from the intended recipient.
-    // p->from for origin safety: the guard above accepted only our own address, and a received frame
-    // never carries 0 (the radio drops sender==0), so this is the sender as heard, not a client's claim.
+    // Someone relayed one of our transmissions: stop its retries and generate an internal ack for the sending process.
+    // The exact-frame check needs no decode, so this also works for a PKI DM we sent, which is opaque to us.
+    // p->from, not getFrom(): the guard above accepted only our own address, and a received frame never carries 0.
     auto key = GlobalPacketId(p->from, p->id);
     auto old = findPendingPacket(key);
-    if (old) {
-        // Exact recorded frame first; re-encoded channel traffic is accepted only when its decoded
-        // content matches our recorded frame; everything else with our cleartext header is ignored.
-        const bool encryptedCopy = p->which_payload_variant == meshtastic_MeshPacket_encrypted_tag;
-        const bool recorded = !old->wire.empty();
-        const bool exact = recorded && encryptedCopy && p->encrypted.size == old->wire.size() &&
-                           memcmp(p->encrypted.bytes, old->wire.data(), old->wire.size()) == 0;
-        uint8_t ackChannel = old->packet->channel;
-        if (recorded && encryptedCopy && !exact && (old->wirePki || !sameContentAsRecorded(*old, *p, ackChannel))) {
-            // Attacker-triggerable at will, so DEBUG: a flood of these is the check working, not a fault.
-            LOG_DEBUG("Overheard 0x%08x with our header but not our message, ignore", p->id);
-            return;
-        }
-        LOG_DEBUG("Generate implicit ack");
-        // NOTE: we do NOT check p->wantAck here because p is the INCOMING rebroadcast and that packet is not expected to be
-        // marked as wantAck
-        // Pass the overheard rebroadcast as the relay source so the ack carries the relaying node's id
-        // and the RSSI/SNR we heard it at.
-        // The ack also carries the copy's transport, so sniffReceived() stops the retries only for a LoRa copy.
-        sendAckNak(meshtastic_Routing_Error_NONE, getFrom(p), p->id, ackChannel, 0, false, p);
-    } else {
+    if (!old) {
         LOG_DEBUG("Didn't find pending packet");
+        return;
     }
+    const PathRef heardPath = radioPathOfPacket(p);
+    const PathRef pendingPath = radioPathOfPacket(old->packet);
+    if (heardPath.valid() && pendingPath.valid() && heardPath != pendingPath) {
+        LOG_DEBUG("Overheard 0x%08x on another path, ignore implicit ack", p->id);
+        return;
+    }
+    const bool encryptedCopy = p->which_payload_variant == meshtastic_MeshPacket_encrypted_tag;
+    const bool recorded = !old->wire.empty();
+    const bool exact = recorded && encryptedCopy && p->encrypted.size == old->wire.size() &&
+                       memcmp(p->encrypted.bytes, old->wire.data(), old->wire.size()) == 0;
+    uint8_t ackChannel = old->packet->channel;
+    if (recorded && encryptedCopy && !exact && (old->wirePki || !sameContentAsRecorded(*old, *p, ackChannel))) {
+        LOG_DEBUG("Overheard 0x%08x with our header but not our message, ignore", p->id);
+        return;
+    }
+#if RADIO_DEBUG
+    LOG_DEBUG("Generate implicit ack");
+#endif
+    const RxContext rx = radioPathService.rxContextFor(p);
+    sendAckNak(meshtastic_Routing_Error_NONE, getFrom(p), p->id, ackChannel, 0, false, p, rxContextIsValid(rx) ? &rx : nullptr);
 }
 
-bool ReliableRouter::shouldFilterReceived(const meshtastic_MeshPacket *p)
+bool ReliableRouter::shouldFilterReceived(const meshtastic_MeshPacket *p, const RxContext *rx)
 {
     perhapsAckOurRelayedPacket(p);
 
@@ -165,12 +185,18 @@ bool ReliableRouter::shouldFilterReceived(const meshtastic_MeshPacket *p)
        If we don't add this, we will likely retransmit too early. A copy heard on MQTT or UDP never held the radio.
     */
     if (isLoRaTransport(p->transport_mechanism)) {
+        const PathRef heardPath = radioPathOfPacket(p);
+        const RxContext rx = radioPathService.rxContextFor(p);
+        const uint32_t capturedAirtime = rxContextIsValid(rx) ? rx.airtimeMs : 0;
         for (auto i = pending.begin(); i != pending.end(); i++) {
-            i->second.nextTxMsec += iface->getPacketTime(p, true);
+            const PathRef pendingPath = radioPathOfPacket(i->second.packet);
+            if (heardPath.valid() && pendingPath.valid() && heardPath != pendingPath)
+                continue;
+            i->second.nextTxMsec += capturedAirtime ? capturedAirtime : iface->getPacketTime(p, true);
         }
     }
 
-    return isBroadcast(p->to) ? FloodingRouter::shouldFilterReceived(p) : NextHopRouter::shouldFilterReceived(p);
+    return isBroadcast(p->to) ? FloodingRouter::shouldFilterReceived(p, rx) : NextHopRouter::shouldFilterReceived(p, rx);
 }
 
 /**
@@ -189,6 +215,8 @@ void ReliableRouter::sniffReceived(const meshtastic_MeshPacket *p, const meshtas
 {
     lastAckProof = {};
     if (isToUs(p)) { // ignore ack/nak/want_ack packets that are not address to us (we only handle 0 hop reliability)
+        const RxContext rx = radioPathService.rxContextFor(p);
+        const RxContext *arrival = rxContextIsValid(rx) ? &rx : nullptr;
         if (!MeshModule::currentReply) {
             if (p->want_ack) {
                 if (p->which_payload_variant == meshtastic_MeshPacket_decoded_tag) {
@@ -200,30 +228,30 @@ void ReliableRouter::sniffReceived(const meshtastic_MeshPacket *p, const meshtas
                         // If this packet should always be ACKed reliably with want_ack back to the original sender, make sure we
                         // do that unconditionally.
                         sendAckNak(meshtastic_Routing_Error_NONE, getFrom(p), p->id, p->channel,
-                                   routingModule->getHopLimitForResponse(*p), true);
+                                   routingModule->getHopLimitForResponse(*p), true, nullptr, arrival);
                     } else if (!p->decoded.request_id && !p->decoded.reply_id) {
                         // If it's not an ACK or a reply, send an ACK.
                         sendAckNak(meshtastic_Routing_Error_NONE, getFrom(p), p->id, p->channel,
-                                   routingModule->getHopLimitForResponse(*p));
+                                   routingModule->getHopLimitForResponse(*p), false, nullptr, arrival);
                     } else if ((getHopsAway(*p) == 0) || p->next_hop != NO_NEXT_HOP_PREFERENCE) {
                         // If we received the packet directly from the original sender, send a 0-hop ACK since the original sender
                         // won't overhear any implicit ACKs. If we received the packet via NextHopRouter, also send a 0-hop ACK to
                         // stop the immediate relayer's retransmissions.
-                        sendAckNak(meshtastic_Routing_Error_NONE, getFrom(p), p->id, p->channel, 0);
+                        sendAckNak(meshtastic_Routing_Error_NONE, getFrom(p), p->id, p->channel, 0, false, nullptr, arrival);
                     }
                 } else if (p->which_payload_variant == meshtastic_MeshPacket_encrypted_tag && p->channel == 0 &&
                            (nodeDB->getMeshNode(p->from) == nullptr || nodeDB->getMeshNode(p->from)->public_key.size == 0)) {
                     LOG_INFO("PKI packet from unknown node, send PKI_UNKNOWN_PUBKEY");
                     sendAckNak(meshtastic_Routing_Error_PKI_UNKNOWN_PUBKEY, getFrom(p), p->id, channels.getPrimaryIndex(),
-                               routingModule->getHopLimitForResponse(*p));
+                               routingModule->getHopLimitForResponse(*p), false, nullptr, arrival);
                 } else {
                     // Send a 'NO_CHANNEL' error on the primary channel if want_ack packet destined for us cannot be decoded
                     sendAckNak(meshtastic_Routing_Error_NO_CHANNEL, getFrom(p), p->id, channels.getPrimaryIndex(),
-                               routingModule->getHopLimitForResponse(*p));
+                               routingModule->getHopLimitForResponse(*p), false, nullptr, arrival);
                 }
             } else if (p->next_hop == nodeDB->getLastByteOfNodeNum(getNodeNum()) && p->hop_limit > 0) {
                 // No wantAck, but we need to ACK with hop limit of 0 if we were the next hop to stop their retransmissions
-                sendAckNak(meshtastic_Routing_Error_NONE, getFrom(p), p->id, p->channel, 0);
+                sendAckNak(meshtastic_Routing_Error_NONE, getFrom(p), p->id, p->channel, 0, false, nullptr, arrival);
             }
         } else {
             LOG_DEBUG("Another module replied to this message, no need for 2nd ack");
@@ -232,7 +260,7 @@ void ReliableRouter::sniffReceived(const meshtastic_MeshPacket *p, const meshtas
             c->error_reason == meshtastic_Routing_Error_PKI_UNKNOWN_PUBKEY) {
             if (owner.public_key.size == 32) {
                 LOG_INFO("PKI decrypt failure, send a NodeInfo");
-                nodeInfoModule->sendOurNodeInfo(p->from, false, p->channel, true);
+                nodeInfoModule->sendOurNodeInfo(p->from, false, p->channel, true, arrival);
             }
         }
         // We consider an ack to be either a !routing packet with a request ID or a routing packet with !error
@@ -247,15 +275,30 @@ void ReliableRouter::sniffReceived(const meshtastic_MeshPacket *p, const meshtas
             // any other bearer only reports delivery. Our own NAKs are minted INTERNAL and always stop.
             !(isFromUs(p) && p->transport_mechanism != meshtastic_MeshPacket_TransportMechanism_TRANSPORT_INTERNAL &&
               !isLoRaTransport(p->transport_mechanism))) {
-            LOG_DEBUG("Received a %s for 0x%08x, stopping retransmissions", ackId ? "ACK" : "NAK", ackId);
-            if (ackId) {
-                stopRetransmission(p->to, ackId);
-                // M3: an end-to-end ACK proves the directed route to the ACK's sender currently works,
-                // so clear its failure count and refresh freshness (keeps a good route pinned).
-                if (!isBroadcast(getFrom(p)))
-                    noteRouteSuccess(getFrom(p), Time::stampMillis());
+            const PacketId pendingId = ackId ? ackId : nakId;
+            PendingPacket *pending = findPendingPacket(p->to, pendingId);
+            const PathRef arrival = pending ? radioPathOfPacket(p) : PathRef{};
+            const PathRef attempt = pending ? radioPathOfPacket(pending->packet) : PathRef{};
+            const bool unknownPhysical = radioPathService.hasUnknownRxCapture(p);
+            const bool pathOk = !unknownPhysical && (!arrival.valid() || !attempt.valid() || arrival == attempt);
+            if (!pathOk) {
+                LOG_DEBUG("Ignore %s for 0x%08x received on another path", ackId ? "ACK" : "NAK", pendingId);
             } else {
-                stopRetransmission(p->to, nakId);
+                const NodeNum peer = pending && !isBroadcast(pending->packet->to) ? pending->packet->to : 0;
+#if RADIO_DEBUG
+                LOG_DEBUG("Received a %s for 0x%08x, stopping retransmissions", ackId ? "ACK" : "NAK", pendingId);
+#endif
+                if (ackId) {
+                    stopRetransmission(p->to, ackId);
+                    // M3: an end-to-end ACK proves the directed route to the ACK's sender currently works,
+                    // so clear its failure count and refresh freshness (keeps a good route pinned).
+                    if (!isBroadcast(getFrom(p)))
+                        noteRouteSuccess(getFrom(p), Time::stampMillis());
+                    if (peer && p->from == peer && arrival.valid() && attempt.valid() && arrival == attempt)
+                        nodeDB->notePathAck(peer, arrival);
+                } else {
+                    stopRetransmission(p->to, nakId);
+                }
             }
         }
     }
