@@ -10,6 +10,8 @@ permissions:
 env:
   BASE: 1555946ec3c31d0e8ca6ac8e47f3f17dd7091f7e
   NRF_ENV: nrf52_promicro_diy_tcxo
+  # Fixes __DATE__ and __TIME__, so two builds of the same sources can be compared byte for byte.
+  SOURCE_DATE_EPOCH: "1797953999"
 
 jobs:
   size:
