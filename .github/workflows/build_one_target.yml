@@ -1,175 +1,163 @@
 name: Build One Target
 
+# Throwaway size measurements and test mutations for the short log calls. Do not merge.
 on:
   workflow_dispatch:
-    inputs:
-      # trunk-ignore(checkov/CKV_GHA_7)
-      target:
-        type: string
-        required: false
-        description: Choose the target board, e.g. nrf52_promicro_diy_tcxo. If blank, will find available targets.
-      arch:
-        type: choice
-        options:
-          - all
-          - esp32
-          - esp32s3
-          - esp32c3
-          - esp32c6
-          - nrf52840
-          - rp2040
-          - rp2350
-          - stm32
-        description: Choose an arch to limit the search, or 'all' to search all architectures.
-        default: all
 
-permissions: read-all
+permissions:
+  contents: read
+
+env:
+  BASE: eaaaa1b8734223f2a1e097519bdc2aa101ccb600
+  # Fixes __DATE__ and __TIME__, so two builds of the same sources can be compared.
+  SOURCE_DATE_EPOCH: "1797953999"
 
 jobs:
-  find-targets:
+  size:
+    name: size ${{ matrix.board }} ${{ matrix.set }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        arch:
-          - all
-    runs-on: ubuntu-26.04
+        board: [promicro, promicro-noscreen, heltec-v3, rak4631, pico, rak3172]
+        set: [develop, changed]
+    env:
+      BOARD: ${{ matrix.board }}
+      SET: ${{ matrix.set }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      # Every job reports develop's hash, so the version string is the same in all images.
+      - name: Choose the sources
+        run: |
+          if [ "$SET" = develop ]; then
+            git checkout -q "$BASE"
+            git submodule update -q --init --recursive
+          else
+            git reset -q --soft "$BASE"
+          fi
+          git rev-parse --short=7 HEAD
+          git status --short
+
       - uses: actions/setup-python@v7
         with:
           python-version: "3.14"
-          cache: pip
-      - run: pip install -U platformio
-      - name: Generate matrix
-        id: jsonStep
-        env:
-          BUILDTARGET: ${{ inputs.target }}
-          MATRIXARCH: ${{ inputs.arch }}
-        run: |
-          TARGETS=$(./bin/generate_ci_matrix.py ${{matrix.arch}} --level extra)
-          if [ "$BUILDTARGET" = "" ]; then
-            echo "Name: $GITHUB_REF_NAME" >> $GITHUB_STEP_SUMMARY
-            echo "Base: $GITHUB_BASE_REF" >> $GITHUB_STEP_SUMMARY
-            echo "Arch: $MATRIXARCH" >> $GITHUB_STEP_SUMMARY
-            echo "Ref: $GITHUB_REF" >> $GITHUB_STEP_SUMMARY
-            echo "## 🎯 The following target boards are available to build:" >> $GITHUB_STEP_SUMMARY
-            echo "| Platform | Board |" >> $GITHUB_STEP_SUMMARY
-            echo "| -------- | ----- |" >> $GITHUB_STEP_SUMMARY
-            echo $TARGETS | jq -r 'sort_by(.board) | sort_by(.platform) |.[] | "| " + .platform + " | " + .board + " |" ' >> $GITHUB_STEP_SUMMARY
-          else
-            echo "We build this one:" >> $GITHUB_STEP_SUMMARY
-            ARCH=$(echo "$TARGETS" | jq --arg BUILDTARGET "$BUILDTARGET" -r '.[] | select(.board==$BUILDTARGET) | .platform')
-            echo "| Platform | Board |" >> $GITHUB_STEP_SUMMARY
-            echo "| -------- | ----- |" >> $GITHUB_STEP_SUMMARY
-            echo "| $ARCH | "$BUILDTARGET" |" >> $GITHUB_STEP_SUMMARY
-            echo "" >> $GITHUB_STEP_SUMMARY
-            if [[ "$ARCH" == "" ]]; then
-              echo "## ❌ Error: Target "$BUILDTARGET" not found!" >> $GITHUB_STEP_SUMMARY
-            else
-              echo "## ✅ Target "$BUILDTARGET" found, proceeding to build." >> $GITHUB_STEP_SUMMARY
-            fi
-            echo "You may need to refresh this page to make the built firmware appear below." >> $GITHUB_STEP_SUMMARY
-            echo "arch=$ARCH" >> $GITHUB_OUTPUT
-          fi
-    outputs:
-      arch: ${{ steps.jsonStep.outputs.arch }}
 
-  version:
-    if: ${{ inputs.target != '' }}
+      - run: pip install -r .github/actions/setup-base/requirements.txt
+
+      - name: Build and measure
+        run: |
+          flags=""
+          case "$BOARD" in
+            promicro) env=nrf52_promicro_diy_tcxo ;;
+            promicro-noscreen)
+              env=nrf52_promicro_diy_tcxo
+              flags="-DMESHTASTIC_EXCLUDE_SCREEN=1" ;;
+            *) env="$BOARD" ;;
+          esac
+
+          set +e
+          PLATFORMIO_BUILD_FLAGS="$flags" pio run -e "$env" 2>&1 | tee build.log
+          rc=${PIPESTATUS[0]}
+          set -e
+
+          flash=$(sed -n 's/^Flash:.*used \([0-9]*\) bytes.*/\1/p' build.log | tail -1)
+          ram=$(sed -n 's/^RAM:.*used \([0-9]*\) bytes.*/\1/p' build.log | tail -1)
+          end=$(sed -n 's/.*image ends at \(0x[0-9A-Fa-f]*\).*/\1/p' build.log | tail -1)
+          over=$(sed -n 's/.*overflowed by \([0-9]*\) bytes.*/\1/p' build.log | tail -1)
+
+          mkdir -p out
+          cp build.log out/
+          for f in .pio/build/"$env"/firmware*.{elf,hex,bin,uf2}; do
+            if [ -f "$f" ]; then
+              cp "$f" out/
+              stat -c '%s %n' "$f" | tee -a out/files.txt
+            fi
+          done
+          jq -n --arg set "$SET" --arg board "$BOARD" --arg rc "$rc" \
+            --arg flash "$flash" --arg ram "$ram" --arg end "$end" --arg over "$over" \
+            '{set: $set, board: $board, rc: $rc, flash: $flash, ram: $ram, end: $end, over: $over}' \
+            >out/result.json
+          cat out/result.json
+
+          # A link that overflows is a result; anything else that fails is not.
+          if [ "$rc" != 0 ] && [ -z "$over" ]; then exit 1; fi
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: size-${{ matrix.board }}-${{ matrix.set }}
+          path: out/
+          retention-days: 30
+
+  compare:
+    needs: size
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: all
+          pattern: size-*
+
+      - name: Table
+        run: |
+          {
+            echo "| board | set | rc | flash | RAM | image end | over |"
+            echo "|---|---|---|---|---|---|---|"
+            jq -r '"| \(.board) | \(.set) | \(.rc) | \(.flash) | \(.ram) | \(.end) | \(.over) |"' all/*/result.json
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # Each test must pass on the change and fail when the code it guards is broken.
+  mutations:
+    name: tests ${{ matrix.mutation }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        mutation:
+          - none
+          - wrong-level
+          - evaluated-twice
+          - mute-ignored
+          - port-bypassed
+          - values-lost
+          - va-list-reused
+          - direct-log
+          - runtime-filter
     steps:
       - uses: actions/checkout@v7
-      - name: Get release version string
-        run: |
-          echo "long=$(./bin/buildinfo.py long)" >> $GITHUB_OUTPUT
-          echo "deb=$(./bin/buildinfo.py deb)" >> $GITHUB_OUTPUT
-        id: version
+        with:
+          submodules: recursive
+
+      - uses: ./.github/actions/setup-native
+
+      - name: Break the code and run the suite
         env:
-          BUILD_LOCATION: local
-    outputs:
-      long: ${{ steps.version.outputs.long }}
-      deb: ${{ steps.version.outputs.deb }}
-
-  build:
-    if: ${{ inputs.target != '' && inputs.arch != 'native' }}
-    needs: [version, find-targets]
-    uses: ./.github/workflows/build_firmware.yml
-    with:
-      version: ${{ needs.version.outputs.long }}
-      pio_env: ${{ inputs.target }}
-      platform: ${{ needs.find-targets.outputs.arch }}
-
-  gather-artifacts:
-    permissions:
-      contents: read
-      pull-requests: write
-    runs-on: ubuntu-26.04
-    needs: [version, build]
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v7
-        with:
-          ref: ${{github.event.pull_request.head.ref}}
-          repository: ${{github.event.pull_request.head.repo.full_name}}
-
-      - uses: actions/download-artifact@v8
-        with:
-          path: ./
-          pattern: firmware-*-*
-          merge-multiple: true
-
-      - name: Display structure of downloaded files
-        run: ls -R
-
-      - name: Move files up
-        run: mv -b -t ./ ./bin/device-*.sh ./bin/device-*.bat
-
-      - name: Repackage in single firmware zip
-        uses: actions/upload-artifact@v7
-        with:
-          name: firmware-${{inputs.target}}-${{ needs.version.outputs.long }}
-          overwrite: true
-          path: |
-            ./firmware-*.bin
-            ./firmware-*.uf2
-            ./firmware-*.hex
-            ./firmware-*.zip
-            ./device-*.sh
-            ./device-*.bat
-            ./littlefs-*.bin
-            ./bleota*bin
-            ./Meshtastic_nRF52_factory_erase*.uf2
-          retention-days: 30
-
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: firmware-*-${{ needs.version.outputs.long }}
-          merge-multiple: true
-          path: ./output
-
-      # For diagnostics
-      - name: Show artifacts
-        run: ls -lR
-
-      - name: Device scripts permissions
+          MUTATION: ${{ matrix.mutation }}
         run: |
-          chmod +x ./output/device-install.sh || true
-          chmod +x ./output/device-update.sh || true
+          python3 .github/mutate.py "$MUTATION"
+          git diff --stat
+          set +e
+          platformio test -e coverage -v -f test_log_calls >test.log 2>&1
+          rc=$?
+          set -e
+          grep -E ':(PASS|FAIL)|Tests [0-9]+ Failures|error:|Sanitizer|ERRORED|FAILED|PASSED' test.log | tail -30 | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "exit $rc" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$MUTATION" = none ]; then
+            exit $rc
+          fi
+          # A broken build is not a failing test.
+          if [ "$rc" = 0 ] || ! grep -qE ':PASS|:FAIL' test.log; then exit 1; fi
 
-      - name: Zip firmware
-        run: zip -j -9 -r ./firmware-${{inputs.target}}-${{ needs.version.outputs.long }}.zip ./output
-
-      - name: Repackage in single elfs zip
-        uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@v7
+        if: always()
         with:
-          name: debug-elfs-${{inputs.target}}-${{ needs.version.outputs.long }}.zip
-          overwrite: true
-          path: ./*.elf
+          name: mutation-${{ matrix.mutation }}
+          path: test.log
           retention-days: 30
-
-      - uses: scruplelesswizard/comment-artifact@main
-        if: ${{ github.event_name == 'pull_request' }}
-        with:
-          name: firmware-${{inputs.target}}-${{ needs.version.outputs.long }}
-          description: "Download firmware-${{inputs.target}}-${{ needs.version.outputs.long }}.zip. This artifact will be available for 90 days from creation"
-          github-token: ${{ secrets.GITHUB_TOKEN }}
