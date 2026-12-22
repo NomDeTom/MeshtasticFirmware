@@ -12,9 +12,8 @@ env:
   NRF_ENV: nrf52_promicro_diy_tcxo
   # Fixes __DATE__ and __TIME__, so two builds of the same sources can be compared byte for byte.
   SOURCE_DATE_EPOCH: "1797953999"
-  # The sources before each handler change, to cost them apart.
-  BEFORE_A: 04fd70e81
-  BEFORE_B: d90b56056
+  # The sources before this round of review fixes, to cost them.
+  BEFORE: a586ca2c3
 
 jobs:
   size:
@@ -36,8 +35,7 @@ jobs:
             debug+info,
             debug+info+warn,
             all,
-            all-before-a,
-            all-before-b,
+            all-before,
           ]
     env:
       SCREEN: ${{ matrix.screen }}
@@ -58,8 +56,7 @@ jobs:
             git reset -q --soft "$BASE"
           fi
           case "$SET" in
-            all-before-a) git checkout -q "$BEFORE_A" -- src ;;
-            all-before-b) git checkout -q "$BEFORE_B" -- src ;;
+            all-before) git checkout -q "$BEFORE" -- src ;;
           esac
           git rev-parse --short=7 HEAD
           git status --short | head -30
@@ -159,7 +156,7 @@ jobs:
           # The version on coded lines must be the copy the image already had, not another one.
           version="2.8.4.${BASE:0:7}"
           for screen in screen noscreen; do
-            for set in off all-before-b all; do
+            for set in off all-before all; do
               hex=$(ls all/size-$screen-$set/*.hex 2>/dev/null || true)
               if [ -z "$hex" ]; then continue; fi
               objcopy -I ihex -O binary "$hex" image.bin
@@ -262,7 +259,7 @@ jobs:
           from log_codes import loaded_bytes
           images = {}
           for set in ("develop", "off", "all"):
-              found = glob.glob(f"all/esp32-heltec-v3-{set}/**/*.elf", recursive=True)
+              found = glob.glob(f"all/esp32-heltec-v3-{set}/**/*.elf", recursive=True, include_hidden=True)
               if found:
                   images[set] = loaded_bytes(open(found[0], "rb").read())
           version = b"2.8.4." + b"${{ env.BASE }}"[:7]
