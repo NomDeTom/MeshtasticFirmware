@@ -83,12 +83,6 @@ AdminMessageHandleResult KeyVerificationModule::handleAdminMessageForModule(cons
 
 bool KeyVerificationModule::handleReceivedProtobuf(const meshtastic_MeshPacket &mp, meshtastic_KeyVerification *r)
 {
-    return handleReceivedProtobuf(mp, r, RxContext{});
-}
-
-bool KeyVerificationModule::handleReceivedProtobuf(const meshtastic_MeshPacket &mp, meshtastic_KeyVerification *r,
-                                                   const RxContext &rx)
-{
     // No refresh here: this runs before the sender is checked, so any node could hold the session open.
     updateState(false);
     // Note: pki_encrypted is not required here. The first response (M2) may arrive channel-encrypted in
@@ -125,8 +119,8 @@ bool KeyVerificationModule::handleReceivedProtobuf(const meshtastic_MeshPacket &
             service->sendClientNotification(cn);
         }
         LOG_INFO("Received hash2");
-        if (rxContextIsValid(rx))
-            currentRemoteRx = rx;
+        if (const RxContext *arrival = arrivalOf(mp))
+            currentRemoteRx = *arrival;
         currentNonceTimestamp = getTime(); // the protocol advanced, so extend the deadline
         currentState = KEY_VERIFICATION_SENDER_AWAITING_NUMBER;
         return true;
@@ -167,8 +161,8 @@ bool KeyVerificationModule::handleReceivedProtobuf(const meshtastic_MeshPacket &
                 service->sendClientNotification(cn);
             }
 
-            if (rxContextIsValid(rx))
-                currentRemoteRx = rx;
+            if (const RxContext *arrival = arrivalOf(mp))
+                currentRemoteRx = *arrival;
             currentNonceTimestamp = getTime(); // the protocol advanced, so extend the deadline
             currentState = KEY_VERIFICATION_RECEIVER_AWAITING_USER;
             return true;
