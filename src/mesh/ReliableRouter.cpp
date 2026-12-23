@@ -11,6 +11,7 @@
 #include "mesh-pb-constants.h"
 #include "modules/NodeInfoModule.h"
 #include "modules/RoutingModule.h"
+#include <cstddef>
 #include <cstring>
 
 // ReliableRouter::ReliableRouter() {}
@@ -75,44 +76,35 @@ ErrorCode ReliableRouter::send(meshtastic_MeshPacket *p)
     return result;
 }
 
+#if !MESHTASTIC_EXCLUDE_IMPLICIT_ACK_CHECK
+// Every field up to the bitfield, which holds local-only state. Decoded packets start zeroed, so padding compares equal.
 static bool sameMessage(const meshtastic_Data &a, const meshtastic_Data &b)
 {
-    return a.portnum == b.portnum && a.payload.size == b.payload.size &&
-           memcmp(a.payload.bytes, b.payload.bytes, a.payload.size) == 0 && a.want_response == b.want_response &&
-           a.dest == b.dest && a.source == b.source && a.request_id == b.request_id && a.reply_id == b.reply_id &&
-           a.emoji == b.emoji;
+    return memcmp(&a, &b, offsetof(meshtastic_Data, has_bitfield)) == 0;
 }
 
 bool ReliableRouter::sameContentAsRecorded(const PendingPacket &old, const meshtastic_MeshPacket &p, uint8_t &channelIndex)
 {
-    meshtastic_Data heard = {};
-    uint8_t heardChannel = 0;
+    // The auth gate has already checked p, so decode both without receive policy.
     meshtastic_MeshPacket scratch = p;
-    if (!authenticatedDataFor(p, heard, heardChannel)) {
-        PacketContext heardCtx;
-        if (packetPool.lookupPacketContext(&p, heardCtx) == PacketContextLookup::NotPool)
-            return false;
-        const RxContext heardRx = radioPathService.rxContextFor(&p);
-        if (perhapsDecode(&scratch, rxContextIsValid(heardRx) ? &heardRx : nullptr, false, &heardCtx) !=
-            DecodeState::DECODE_SUCCESS)
-            return false;
-        heard = scratch.decoded;
-        heardChannel = scratch.channel;
-    }
+    PacketContext heardCtx;
+    if (packetPool.lookupPacketContext(&p, heardCtx) == PacketContextLookup::NotPool)
+        return false;
+    const RxContext heardRx = radioPathService.rxContextFor(&p);
+    if (perhapsDecode(&scratch, rxContextIsValid(heardRx) ? &heardRx : nullptr, false, &heardCtx) != DecodeState::DECODE_SUCCESS)
+        return false;
+    const meshtastic_Data heard = scratch.decoded;
+    const uint8_t heardChannel = scratch.channel;
 
     if (!old.packet)
         return false;
-    // Reuse the scratch packet for our recorded frame without receive policy: our own frame needs no
-    // signature check and must leave NodeDB signer state untouched.
     scratch = *old.packet;
-    if (old.wire.size() > sizeof(scratch.encrypted.bytes))
-        return false;
     scratch.from = getFrom(old.packet);
     scratch.channel = old.wireChannel;
     scratch.pki_encrypted = old.wirePki;
     scratch.which_payload_variant = meshtastic_MeshPacket_encrypted_tag;
-    memcpy(scratch.encrypted.bytes, old.wire.data(), old.wire.size());
-    scratch.encrypted.size = old.wire.size();
+    memcpy(scratch.encrypted.bytes, old.wire.get(), old.wireSize);
+    scratch.encrypted.size = old.wireSize;
     scratch.xeddsa_signed = false;
     PacketContext oldCtx;
     if (packetPool.lookupPacketContext(old.packet, oldCtx) == PacketContextLookup::NotPool)
@@ -131,6 +123,7 @@ bool ReliableRouter::sameContentAsRecorded(const PendingPacket &old, const mesht
     channelIndex = heardChannel;
     return true;
 }
+#endif
 
 void ReliableRouter::perhapsAckOurRelayedPacket(const meshtastic_MeshPacket *p)
 {
@@ -159,15 +152,19 @@ void ReliableRouter::perhapsAckOurRelayedPacket(const meshtastic_MeshPacket *p)
         LOG_DEBUG("Overheard 0x%08x on another path, ignore implicit ack", p->id);
         return;
     }
-    const bool encryptedCopy = p->which_payload_variant == meshtastic_MeshPacket_encrypted_tag;
-    const bool recorded = !old->wire.empty();
-    const bool exact = recorded && encryptedCopy && p->encrypted.size == old->wire.size() &&
-                       memcmp(p->encrypted.bytes, old->wire.data(), old->wire.size()) == 0;
     uint8_t ackChannel = old->packet->channel;
+#if !MESHTASTIC_EXCLUDE_IMPLICIT_ACK_CHECK
+    // Exact recorded frame first; re-encoded channel traffic is accepted only when its decoded
+    // content matches our recorded frame; everything else with our cleartext header is ignored.
+    const bool encryptedCopy = p->which_payload_variant == meshtastic_MeshPacket_encrypted_tag;
+    const bool recorded = old->wire != nullptr;
+    const bool exact = recorded && encryptedCopy && p->encrypted.size == old->wireSize &&
+                       memcmp(p->encrypted.bytes, old->wire.get(), old->wireSize) == 0;
     if (recorded && encryptedCopy && !exact && (old->wirePki || !sameContentAsRecorded(*old, *p, ackChannel))) {
         LOG_DEBUG("Overheard 0x%08x with our header but not our message, ignore", p->id);
         return;
     }
+#endif
 #if RADIO_DEBUG
     LOG_DEBUG("Generate implicit ack");
 #endif

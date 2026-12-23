@@ -939,8 +939,10 @@ ErrorCode Router::send(meshtastic_MeshPacket *p)
         return meshtastic_Routing_Error_TOO_LARGE;
     }
 
+#if !MESHTASTIC_EXCLUDE_IMPLICIT_ACK_CHECK
     if (p->which_payload_variant == meshtastic_MeshPacket_encrypted_tag && isFromUs(p))
         noteWireForm(p);
+#endif
 
     assert(iface); // This should have been detected already in sendLocal (or we just received a packet from outside)
     return iface->send(p);
@@ -1295,24 +1297,6 @@ RoutingAuthVerdict passesRoutingAuthGate(meshtastic_MeshPacket *p, const RxConte
     }
     storeRoutingAuthCache(wire, authCandidate, arrivalIdentity);
     return RoutingAuthVerdict::ACCEPT;
-}
-
-bool Router::authenticatedDataFor(const meshtastic_MeshPacket &p, meshtastic_Data &data, uint8_t &channelIndex)
-{
-    if (!routingAuthCacheLock)
-        return false;
-    PacketContext ignored;
-    if (packetPool.lookupPacketContext(&p, ignored) == PacketContextLookup::NotPool)
-        return false;
-    RxContext localRx = radioPathService.rxContextFor(&p);
-    const RoutingAuthIdentity identity = routingAuthIdentityFor(&p, &localRx);
-    concurrency::LockGuard guard(routingAuthCacheLock);
-    if (!routingAuthCache.valid || routingAuthCache.policy != config.security.packet_signature_policy ||
-        !sameRoutingAuthIdentity(routingAuthCache.arrival, identity) || memcmp(&routingAuthCache.wire, &p, sizeof(p)) != 0)
-        return false;
-    data = routingAuthCache.authenticated.decoded;
-    channelIndex = routingAuthCache.authenticated.channel;
-    return true;
 }
 
 #if !(MESHTASTIC_EXCLUDE_PKI)
