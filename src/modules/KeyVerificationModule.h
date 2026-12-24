@@ -101,6 +101,11 @@ class KeyVerificationModule : public ProtobufModule<meshtastic_KeyVerification> 
     char message[40] = {0};
     /// Arrival path of the latest accepted handshake packet, used for the follow-on M3 and final NodeInfo.
     RxContext currentRemoteRx;
+#if MESHTASTIC_EXCLUDE_RADIO_PATHS
+    void setRemoteRx(const RxContext &) {}
+#else
+    void setRemoteRx(const RxContext &rx) { currentRemoteRx = rx; }
+#endif
 
     void processSecurityNumber(uint32_t);
     void updateState(bool resetTimer = true); // check the timeouts and maybe reset the state to idle

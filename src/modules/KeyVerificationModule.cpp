@@ -120,7 +120,7 @@ bool KeyVerificationModule::handleReceivedProtobuf(const meshtastic_MeshPacket &
         }
         LOG_INFO("Received hash2");
         if (const RxContext *arrival = arrivalOf(mp))
-            currentRemoteRx = *arrival;
+            setRemoteRx(*arrival);
         currentNonceTimestamp = getTime(); // the protocol advanced, so extend the deadline
         currentState = KEY_VERIFICATION_SENDER_AWAITING_NUMBER;
         return true;
@@ -162,7 +162,7 @@ bool KeyVerificationModule::handleReceivedProtobuf(const meshtastic_MeshPacket &
             }
 
             if (const RxContext *arrival = arrivalOf(mp))
-                currentRemoteRx = *arrival;
+                setRemoteRx(*arrival);
             currentNonceTimestamp = getTime(); // the protocol advanced, so extend the deadline
             currentState = KEY_VERIFICATION_RECEIVER_AWAITING_USER;
             return true;
@@ -202,7 +202,7 @@ bool KeyVerificationModule::sendInitialRequest(NodeNum remoteNode)
     currentNonceTimestamp = getTime();
     sessionStartedMs = Time::getMillis(); // the clock Throttle compares it against in updateState()
     currentRemoteNode = remoteNode;
-    currentRemoteRx = RxContext{};
+    setRemoteRx(RxContext{});
     meshtastic_KeyVerification KeyVerification = meshtastic_KeyVerification_init_zero;
     KeyVerification.nonce = currentNonce;
     KeyVerification.hash2.size = 0;
@@ -250,11 +250,11 @@ meshtastic_MeshPacket *KeyVerificationModule::allocReply()
     sessionStartedMs = Time::getMillis(); // the clock Throttle compares it against in updateState()
     sessionFromRemote = true;
     currentState = KEY_VERIFICATION_RECEIVER_AWAITING_HASH1;
-    currentRemoteRx = RxContext{};
+    setRemoteRx(RxContext{});
     if (currentRequest) {
         const RxContext reqRx = radioPathService.rxContextFor(currentRequest);
         if (rxContextIsValid(reqRx))
-            currentRemoteRx = reqRx;
+            setRemoteRx(reqRx);
     }
 
     auto req = *currentRequest;
@@ -476,7 +476,7 @@ void KeyVerificationModule::resetToIdle()
     sessionStartedMs = 0;
     currentSecurityNumber = 0;
     currentRemoteNode = 0;
-    currentRemoteRx = RxContext{};
+    setRemoteRx(RxContext{});
     currentState = KEY_VERIFICATION_IDLE;
     // Discard any not-yet-verified key learned during this handshake; on reject/timeout it is never trusted.
     crypto->clearPendingPublicKey();
