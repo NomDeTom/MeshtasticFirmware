@@ -142,8 +142,8 @@ ErrorCode TransparentRadio::send(meshtastic_MeshPacket *p)
             packetPool.release(p);
             return ERRNO_DISABLED;
         }
-        const PathRef home = radioPathService.refFor(0);
-        if (radioPathService.publishedPathCount() > 1 && !(ctx.path == home)) {
+        const PathRef lead = radioPathService.refFor(0);
+        if (radioPathService.publishedPathCount() > 1 && !(ctx.path == lead)) {
             LOG_WARN("Transparent radio: %s cannot place path %u for 0x%08x", link->describe().c_str(), (unsigned)ctx.path.id,
                      p->id);
             packetPool.release(p);
@@ -810,7 +810,7 @@ void TransparentRadio::deliverReceived(const meshtastic_MeshPacket &p)
     printPacket("Lora RX", mp);
     RxStatus status;
     status.airtimeMs = airtimeMs;
-    status.detectorValid = false; // legacy external device reports no placement; never attribute the home slot
+    status.detectorValid = false; // legacy external device reports no placement; never attribute the lead slot
     deliverToReceiver(mp, RadioPathHooks::captureRx(*this, status));
 #else
     if (airTime)
