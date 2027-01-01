@@ -22,7 +22,9 @@ template <class T> class SX128xInterface : public RadioLibInterface
     /// SX128x is a 2.4 GHz-only chip; it cannot tune sub-GHz regions
     virtual bool supportsSubGhz() override { return false; }
 
+#if !MESHTASTIC_EXCLUDE_FAST_MODEM
     bool supportsModulation(RadioModulation m) override { return true; }
+#endif
 
     /// Apply any radio provisioning changes
     /// Make sure the Driver is properly configured before calling init().

@@ -48,8 +48,12 @@ static const meshtastic_Config_LoRaConfig_ModemPreset PRESETS_STD[] = {
 
 // The GFSK presets need an SX126x (applyModemConfig() refuses them on other chips)
 static const meshtastic_Config_LoRaConfig_ModemPreset PRESETS_EU_868[] = {
-    PRESET(LONG_FAST),     PRESET(LONG_SLOW),  PRESET(MEDIUM_SLOW), PRESET(MEDIUM_FAST), PRESET(SHORT_SLOW), PRESET(SHORT_FAST),
-    PRESET(LONG_MODERATE), PRESET(GFSK_TURBO), PRESET(GFSK_FAST),   PRESET(GFSK_MEDIUM), PRESET(GFSK_LONG),  MODEM_PRESET_END};
+    PRESET(LONG_FAST),  PRESET(LONG_SLOW),  PRESET(MEDIUM_SLOW),   PRESET(MEDIUM_FAST),
+    PRESET(SHORT_SLOW), PRESET(SHORT_FAST), PRESET(LONG_MODERATE),
+#if !MESHTASTIC_EXCLUDE_FAST_MODEM
+    PRESET(GFSK_TURBO), PRESET(GFSK_FAST),  PRESET(GFSK_MEDIUM),   PRESET(GFSK_LONG),
+#endif
+    MODEM_PRESET_END};
 
 static const meshtastic_Config_LoRaConfig_ModemPreset PRESETS_UNDEF[] = {PRESET(LONG_FAST), MODEM_PRESET_END};
 
@@ -60,12 +64,14 @@ static const meshtastic_Config_LoRaConfig_ModemPreset PRESETS_NARROW[] = {PRESET
 
 static const meshtastic_Config_LoRaConfig_ModemPreset PRESETS_TINY[] = {PRESET(TINY_FAST), PRESET(TINY_SLOW), MODEM_PRESET_END};
 
+#if !MESHTASTIC_EXCLUDE_FAST_MODEM
 // LORA_24: the standard LoRa presets plus the SX128x FLRC/GFSK ones (applyModemConfig() refuses those on other chips)
 static const meshtastic_Config_LoRaConfig_ModemPreset PRESETS_24[] = {
     PRESET(LONG_FAST),  PRESET(LONG_SLOW),     PRESET(MEDIUM_SLOW), PRESET(MEDIUM_FAST), PRESET(SHORT_SLOW),
     PRESET(SHORT_FAST), PRESET(LONG_MODERATE), PRESET(SHORT_TURBO), PRESET(LONG_TURBO),  PRESET(MEDIUM_TURBO),
     PRESET(FLRC_TURBO), PRESET(FLRC_FAST),     PRESET(FLRC_MEDIUM), PRESET(FLRC_LONG),   PRESET(GFSK_TURBO),
     PRESET(GFSK_FAST),  PRESET(GFSK_MEDIUM),   PRESET(GFSK_LONG),   MODEM_PRESET_END};
+#endif
 
 // The EU_868/EU_866/EU_N_868 trio share the 868 band but own mutually exclusive preset
 // profiles. Selecting a preset locked to a sibling swaps the region to that sibling (see
@@ -99,7 +105,9 @@ static bool isSwappableEuRegion(meshtastic_Config_LoRaConfig_RegionCode code)
 // presets, spacing, padding, audio, licensed, text throttle, position throttle, telemetry throttle
 const RegionProfile PROFILE_STD = {PRESETS_STD, 0, 0, true, false, 0, 1, 1};
 const RegionProfile PROFILE_EU868 = {PRESETS_EU_868, 0, 0, false, false, 0, 1, 1};
+#if !MESHTASTIC_EXCLUDE_FAST_MODEM
 const RegionProfile PROFILE_24 = {PRESETS_24, 0, 0, true, false, 0, 1, 1};
+#endif
 const RegionProfile PROFILE_UNDEF = {PRESETS_UNDEF, 0, 0, true, false, 0, 1, 1};
 const RegionProfile PROFILE_LITE = {PRESETS_LITE, 0.4, 0.0375f, false, false, 0, 10, 10};
 const RegionProfile PROFILE_NARROW = {PRESETS_NARROW, 0, 0.0104f, true, false, 0, 1, 1};
@@ -360,10 +368,14 @@ const RegionInfo regions[] = {
     */
     RDEF(ITU3_70CM, 430.0f, 450.0f, 100, 30, false, false, PROFILE_HAM_100KHZ, PRESET(NARROW_SLOW), 37),
 
-    /*
-       2.4 GHZ WLAN Band equivalent. Only for SX128x chips.
-    */
+/*
+   2.4 GHZ WLAN Band equivalent. Only for SX128x chips.
+*/
+#if !MESHTASTIC_EXCLUDE_FAST_MODEM
     RDEF(LORA_24, 2400.0f, 2483.5f, 100, 10, false, true, PROFILE_24, PRESET(LONG_FAST), 0),
+#else
+    RDEF(LORA_24, 2400.0f, 2483.5f, 100, 10, false, true, PROFILE_STD, PRESET(LONG_FAST), 0),
+#endif
 
     /*
         This needs to be last. Same as US.
@@ -1510,6 +1522,8 @@ void RadioInterface::applyModemConfig()
             clampConfigLora(loraConfig);
             newRegion = myRegion = getRegion(loraConfig.region);
         }
+#if !MESHTASTIC_EXCLUDE_FAST_MODEM
+        // Without these presets no region lists them, so the clamp above has already replaced one
         if (isFastModemPreset(loraConfig.modem_preset) &&
             (!fastModemParams(loraConfig.modem_preset, newRegion->wideLora, fastModem) ||
              !supportsModulation(fastModem.modulation))) {
@@ -1521,6 +1535,7 @@ void RadioInterface::applyModemConfig()
             channels.onConfigChanged(); // the default channel is named after the preset, so rehash it
         }
         fastModemParams(loraConfig.modem_preset, newRegion->wideLora, fastModem);
+#endif
         uint8_t newcr;
         modemPresetToParams(loraConfig.modem_preset, newRegion->wideLora, bw, sf, newcr);
         // If custom CR is being used already, check if the new preset is higher
@@ -1537,7 +1552,8 @@ void RadioInterface::applyModemConfig()
         }
 
     } else { // if not using preset, then just use the custom settings
-        fastModem = FastModemParams();
+        if (HAS_FAST_MODEM)
+            fastModem = FastModemParams();
         if (validateConfigLora(loraConfig)) {
         } else {
             LOG_WARN("Invalid LoRa config, can't apply modem config - fall back to %s defaults", newRegion->name);
