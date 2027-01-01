@@ -312,8 +312,8 @@ static void test_lr2021_cad_command_sequence()
             ops.push_back(static_cast<uint16_t>(t[0] << 8 | t[1]));
     const uint16_t expected[] = {RADIOLIB_LR2021_CMD_GET_PACKET_TYPE,        RADIOLIB_LR2021_CMD_SET_STANDBY,
                                  RADIOLIB_LR2021_CMD_SET_DIO_IRQ_CONFIG,     RADIOLIB_LR2021_CMD_CLEAR_IRQ,
-                                 RADIOLIB_LR2021_CMD_GET_PACKET_TYPE,        RADIOLIB_LR2021_CMD_SET_LORA_CAD_PARAMS,
-                                 RADIOLIB_LR2021_CMD_SET_LORA_SYNCH_TIMEOUT, RADIOLIB_LR2021_CMD_SET_LORA_CAD};
+                                 RADIOLIB_LR2021_CMD_SET_LORA_SYNCH_TIMEOUT, RADIOLIB_LR2021_CMD_GET_PACKET_TYPE,
+                                 RADIOLIB_LR2021_CMD_SET_LORA_CAD_PARAMS,    RADIOLIB_LR2021_CMD_SET_LORA_CAD};
     TEST_ASSERT_EQUAL_UINT32(sizeof(expected) / sizeof(expected[0]), ops.size());
     TEST_ASSERT_EQUAL_HEX16_ARRAY(expected, ops.data(), ops.size());
     TEST_ASSERT_EQUAL_UINT32(0, hal.count(op16(RADIOLIB_LR2021_CMD_SET_CAD_PARAMS)));
