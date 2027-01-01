@@ -123,6 +123,7 @@ jobs:
             release/*.elf
             release/*.ld
             release/*.map
+            release/*.log-codes.csv
             release/*.uf2
             release/*.hex
             release/*.zip
