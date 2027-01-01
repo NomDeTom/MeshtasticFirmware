@@ -111,6 +111,7 @@ class SX126xInterface : public RadioLibInterface
 #if !MESHTASTIC_EXCLUDE_FAST_MODEM
     /// The GFSK presets (sub-GHz); FLRC is an SX128x modulation
     bool supportsModulation(RadioModulation m) override { return m != MODULATION_FLRC; }
+#endif
 
     bool readRxHeaderInfo(uint8_t &cr, bool &hasCRC) override
     {
