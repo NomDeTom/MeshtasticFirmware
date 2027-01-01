@@ -168,20 +168,20 @@ template <typename T> bool LR20x0Interface<T>::init()
     // Allow extra time for TCXO to stabilize after power-on
     delay(10);
 
-    int res = lora.begin(getFreq(), bw, sf, cr, syncWord, power, preambleLength, tcxoVoltage);
+    int res = beginModem(getFreq(), tcxoVoltage);
 
     // Retry if we get SPI command failed - some units need extra TCXO stabilization time
     if (res == RADIOLIB_ERR_SPI_CMD_FAILED) {
         LOG_WARN("LR20x0 init failed with %d (SPI_CMD_FAILED), retry after delay", res);
         delay(100);
-        res = lora.begin(getFreq(), bw, sf, cr, syncWord, power, preambleLength, tcxoVoltage);
+        res = beginModem(getFreq(), tcxoVoltage);
     }
 
     // If init failed for any reason other than chip not found, retry without TCXO (XTAL mode)
     if (TCXO_OPTIONAL_ENABLED && res != RADIOLIB_ERR_NONE && res != RADIOLIB_ERR_CHIP_NOT_FOUND && tcxoVoltage > 0) {
         LOG_WARN("LR20x0 init failed with TCXO Vref %f V (err %d), retry without TCXO", tcxoVoltage, res);
         tcxoVoltage = 0;
-        res = lora.begin(getFreq(), bw, sf, cr, syncWord, power, preambleLength, tcxoVoltage);
+        res = beginModem(getFreq(), tcxoVoltage);
         if (res == RADIOLIB_ERR_NONE)
             LOG_INFO("LR20x0 init success without TCXO (XTAL mode)");
     }
@@ -259,6 +259,50 @@ template <typename T> bool LR20x0Interface<T>::init()
     return res == RADIOLIB_ERR_NONE;
 }
 
+template <typename T> int16_t LR20x0Interface<T>::beginModem(float freq, float tcxoVoltage)
+{
+    if (!isFastModem()) {
+        activeModulation = MODULATION_LORA;
+        return lora.begin(freq, bw, sf, cr, syncWord, power, preambleLength, tcxoVoltage);
+    }
+
+    // Set even if this fails: the chip may be out of LoRa already, so the next reconfigure() must reset it
+    activeModulation = MODULATION_FLRC;
+    // These differ from RadioLib's SX128x coding rate codes, though the presets are the same on air
+    const uint8_t flrcCr = fastModem.crNum == fastModem.crDen
+                               ? RADIOLIB_LR2021_FLRC_CR_1_0
+                               : (fastModem.crNum == 3 ? RADIOLIB_LR2021_FLRC_CR_3_4 : RADIOLIB_LR2021_FLRC_CR_1_2);
+    int16_t res =
+        lora.beginFLRC(freq, fastModem.bitrateKbps, flrcCr, power, FLRC_PREAMBLE_BITS, RADIOLIB_SHAPING_0_5, tcxoVoltage);
+    if (res == RADIOLIB_ERR_NONE) {
+        uint8_t fastSyncWord[sizeof(FAST_SYNC_WORD)]; // not const: setSyncWord() takes a mutable buffer
+        memcpy(fastSyncWord, FAST_SYNC_WORD, sizeof(fastSyncWord));
+        res = lora.setSyncWord(fastSyncWord, sizeof(fastSyncWord));
+    }
+    LOG_INFO("LR20x0 FLRC %u kb/s, result %d", fastModem.bitrateKbps, res);
+    return res;
+}
+
+#if !MESHTASTIC_EXCLUDE_FAST_MODEM
+template <typename T> bool LR20x0Interface<T>::fastModemConfigLost()
+{
+    // The FLRC sync word is write-only here, but a reset chip is not in FLRC, and then refuses the FLRC commands without
+    // failing the send. Twice before it counts: one bad transfer must not reset a healthy radio
+    for (int i = 0; i < 2; i++) {
+        uint8_t type = RADIOLIB_LR2021_PACKET_TYPE_LORA;
+        if (readCommand(RADIOLIB_LR2021_CMD_GET_PACKET_TYPE, &type, 1) && type == RADIOLIB_LR2021_PACKET_TYPE_FLRC)
+            return false;
+    }
+    return true;
+}
+#endif
+
+template <typename T> uint32_t LR20x0Interface<T>::fastPacketTimeMsec(uint32_t pl)
+{
+    const uint32_t us = flrcPacketTimeUs(pl, fastModem.bitrateKbps, fastModem.crNum, fastModem.crDen, FLRC_PREAMBLE_BITS);
+    return max((uint32_t)1, (us + 999) / 1000);
+}
+
 template <typename T> bool LR20x0Interface<T>::reconfigure()
 {
     // A readout between these calls would clear the flags they set up, or move the chip out from under them
@@ -284,13 +328,23 @@ template <typename T> bool LR20x0Interface<T>::reconfigure()
     const float freq = getFreq();
     const bool bandHop = lr20x0ReconfigurePath(lr20x0LastFreqMHz, freq) == Lr20x0ReconfigurePath::FullBegin;
 
-    if (bandHop) {
-        LOG_INFO("LR20x0 LF/HF band hop %.1f -> %.1f MHz, full begin()", lr20x0LastFreqMHz, freq);
+    const bool leavingFast = activeModulation != MODULATION_LORA && !isFastModem();
+
+    // FLRC, or leaving it: the packet type changes, which takes the full begin sequence too
+    if (bandHop || isFastModem() || leavingFast) {
+        LOG_INFO("LR20x0 %.1f -> %.1f MHz, full begin()", lr20x0LastFreqMHz, freq);
         // fullBegin() hardware-resets the chip, so a standby failure is survivable here
         (void)trySetStandby();
 
         if (!fullBegin(freq))
             return false;
+
+        if (leavingFast) {
+            // lora.begin() leaves long interleaving off, where the same-band path below would have set it
+            const int16_t err = lora.setCodingRate(cr, cr != 7);
+            if (err != RADIOLIB_ERR_NONE)
+                LOG_WARN("LR20x0 setCodingRate(%u) %s%d", cr, radioLibErr, err);
+        }
 
         startReceive();
         return reconfigureSuccess;
@@ -419,16 +473,16 @@ template <typename T> bool LR20x0Interface<T>::fullBegin(float freq)
         delay(10); // same TCXO settle window as init()
 
         rxArmedContinuous = false; // begin() resets the chip
-        int res = lora.begin(freq, bw, sf, cr, syncWord, power, preambleLength, tcxoVoltage);
+        int res = beginModem(freq, tcxoVoltage);
         if (res == RADIOLIB_ERR_SPI_CMD_FAILED) {
             LOG_WARN("LR20x0 band-hop begin SPI_CMD_FAILED, retrying");
             delay(100);
-            res = lora.begin(freq, bw, sf, cr, syncWord, power, preambleLength, tcxoVoltage);
+            res = beginModem(freq, tcxoVoltage);
         }
         if (TCXO_OPTIONAL_ENABLED && res != RADIOLIB_ERR_NONE && res != RADIOLIB_ERR_CHIP_NOT_FOUND && tcxoVoltage > 0) {
             LOG_WARN("LR20x0 band-hop begin TCXO failed (%s%d), retry without TCXO", radioLibErr, res);
             tcxoVoltage = 0;
-            res = lora.begin(freq, bw, sf, cr, syncWord, power, preambleLength, tcxoVoltage);
+            res = beginModem(freq, tcxoVoltage);
         }
         if (res != RADIOLIB_ERR_NONE) {
             LOG_ERROR("LR20x0 band-hop begin %s%d", radioLibErr, res);
@@ -609,19 +663,24 @@ template <typename T> bool LR20x0Interface<T>::rxFifoHoldsFrame(size_t len)
 
 template <typename T> bool LR20x0Interface<T>::readFifoLevel(uint16_t cmd, uint16_t &level)
 {
-    // RadioLib's FIFO level getters are private, so read as RadioLib does: the command, then the reply in a second transfer
-    // with no command in front. The width swap is safe for the reason readChipMode() gives.
     uint8_t buff[2] = {0};
+    if (!readCommand(cmd, buff, sizeof(buff)))
+        return false;
+    level = ((uint16_t)buff[0] << 8) | buff[1];
+    return true;
+}
+
+template <typename T> bool LR20x0Interface<T>::readCommand(uint16_t cmd, uint8_t *buff, size_t len)
+{
+    // As RadioLib does: the command, then the reply in a second transfer with no command in front. The width swap is safe
+    // for the reason readChipMode() gives.
     if (module.SPIwriteStream(cmd, NULL, 0, true, false) != RADIOLIB_ERR_NONE)
         return false;
     const Module::BitWidth_t width = module.spiConfig.widths[RADIOLIB_MODULE_SPI_WIDTH_CMD];
     module.spiConfig.widths[RADIOLIB_MODULE_SPI_WIDTH_CMD] = Module::BITS_0;
-    const int16_t res = module.SPIreadStream((uint16_t)RADIOLIB_LR2021_CMD_NOP, buff, sizeof(buff), true, false);
+    const int16_t res = module.SPIreadStream((uint16_t)RADIOLIB_LR2021_CMD_NOP, buff, len, true, false);
     module.spiConfig.widths[RADIOLIB_MODULE_SPI_WIDTH_CMD] = width;
-    if (res != RADIOLIB_ERR_NONE)
-        return false;
-    level = ((uint16_t)buff[0] << 8) | buff[1];
-    return true;
+    return res == RADIOLIB_ERR_NONE;
 }
 
 // For power draw measurements, helpful to force radio to stay sleeping
@@ -636,7 +695,8 @@ template <typename T> void LR20x0Interface<T>::startReceive()
     int16_t err = trySetStandby();
 
     if (err == RADIOLIB_ERR_NONE) {
-        lora.setPreambleLength(preambleLength); // Solve RX ack fail after direct message sent.  Not sure why this is needed.
+        if (!isFastModem())                         // FLRC keeps its own, set in beginModem()
+            lora.setPreambleLength(preambleLength); // Solve RX ack fail after direct message sent.  Not sure why this is needed.
 
         // We use a 16 bit preamble so this should save some power by letting radio sit in standby mostly.
         err =
@@ -646,7 +706,8 @@ template <typename T> void LR20x0Interface<T>::startReceive()
     if (err != RADIOLIB_ERR_NONE) {
         LOG_ERROR("StartReceive error: %d", err);
         if (maybeRecoverChipStateLoss()) {
-            lora.setPreambleLength(preambleLength);
+            if (!isFastModem())
+                lora.setPreambleLength(preambleLength);
             err = lora.startReceive(RADIOLIB_LR2021_RX_TIMEOUT_INF, MESHTASTIC_RADIOLIB_IRQ_RX_FLAGS,
                                     RADIOLIB_IRQ_RX_DEFAULT_MASK, 0);
         }
@@ -733,7 +794,7 @@ template <typename T> void LR20x0Interface<T>::rearmReceiveFromTask()
     if (rearmState != REARM_PENDING)
         return;
     // What startReceive() sends, less the standby: after TX_DONE the chip has already fallen back to standby.
-    int16_t err = lora.setPreambleLength(preambleLength);
+    int16_t err = isFastModem() ? RADIOLIB_ERR_NONE : lora.setPreambleLength(preambleLength);
     if (err == RADIOLIB_ERR_NONE)
         err =
             lora.startReceive(RADIOLIB_LR2021_RX_TIMEOUT_INF, MESHTASTIC_RADIOLIB_IRQ_RX_FLAGS, RADIOLIB_IRQ_RX_DEFAULT_MASK, 0);
@@ -772,6 +833,9 @@ template <typename T> bool LR20x0Interface<T>::adoptReceiveArmedFromIsr()
 /** Is the channel currently active? */
 template <typename T> bool LR20x0Interface<T>::isChannelActive()
 {
+    if (isFastModem())
+        return isFastChannelActive();
+
     // check if we can detect a LoRa preamble on the current channel.
     // symNum is SetLoraCadParams nb_symbols - a plain count - so take it straight from
     // getCadSymbolCount(), which follows the band (8 on 2.4 GHz, as SX1280 scans) and sizes the CW slot.
@@ -840,6 +904,8 @@ template <typename T> bool LR20x0Interface<T>::isActivelyReceiving()
 {
     // The IRQ status will be cleared when we start our read operation. Check if we've started a header, but haven't yet
     // received and handled the interrupt for reading the packet/handling errors.
+    if (isFastModem()) // no header flag in FLRC; a valid sync word means a frame is arriving
+        return receiveDetected(lora.getIrqStatus(), RADIOLIB_LR2021_IRQ_SYNCWORD_VALID, RADIOLIB_LR2021_IRQ_SYNCWORD_VALID);
     return receiveDetected(lora.getIrqStatus(), RADIOLIB_LR2021_IRQ_LORA_HEADER_VALID, RADIOLIB_LR2021_IRQ_PREAMBLE_DETECTED);
 }
 

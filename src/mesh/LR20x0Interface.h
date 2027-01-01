@@ -33,6 +33,12 @@ template <class T> class LR20x0Interface : public RadioLibInterface
 
     bool isIRQPending() override { return lora.getIrqFlags() != 0; }
 
+#if !MESHTASTIC_EXCLUDE_FAST_MODEM
+    bool supportsModulation(RadioModulation m) override { return m != MODULATION_GFSK; }
+
+    bool fastModemConfigLost() override;
+#endif
+
 #ifdef LR20X0_AGC_RESET
     bool resetAGC() override;
 #endif
@@ -81,7 +87,10 @@ template <class T> class LR20x0Interface : public RadioLibInterface
     // GetLoraPacketStatus's coding rate accumulates the bitwise OR of every received header's rate since reset,
     // so one frame at another rate corrupts it for the session - it even reports values DS Table 9-4 does not define.
     // The frame was already decoded on its own header's rate, so time received frames on the configured one.
-    uint32_t getPacketTime(uint32_t pl, bool received) override { return computePacketTime(lora, pl, received, false); }
+    uint32_t getPacketTime(uint32_t pl, bool received) override
+    {
+        return isFastModem() ? fastPacketTimeMsec(pl) : computePacketTime(lora, pl, received, false);
+    }
 
     // LR2021 works in both bands. 4 sub-GHz is Table 6-19's row we use; 8 on 2.4 GHz matches SX1280,
     // the other part sharing that band, so one mesh keeps one CW slot.
@@ -101,6 +110,15 @@ template <class T> class LR20x0Interface : public RadioLibInterface
     void applyRegulator();
 
   private:
+    RadioModulation activeModulation = MODULATION_LORA; // modem last programmed in the chip
+
+    /** begin() for the configured modem: LoRa, or the FLRC preset in fastModem. Resets the chip. */
+    int16_t beginModem(float freq, float tcxoVoltage);
+    uint32_t fastPacketTimeMsec(uint32_t pl);
+
+    /** Send a command whose getter RadioLib keeps private, and read its reply; false on SPI failure */
+    bool readCommand(uint16_t cmd, uint8_t *buff, size_t len);
+
     /** A FIFO's fill level in bytes, from GET_TX_FIFO_LEVEL or GET_RX_FIFO_LEVEL; false on SPI failure */
     bool readFifoLevel(uint16_t cmd, uint16_t &level);
 

@@ -15,6 +15,7 @@
 // Leaving RX with standby must empty the RX FIFO: it appends, so what a cut-off frame left there is read out
 // as the start of the next frame, which then fails to decode.
 
+#include "Lr2021Model.h"
 #include "RecordingHal.h"
 #include "TestUtil.h"
 #include "lr2021_tests.h"
@@ -64,6 +65,7 @@ class TestLr2021Interface : public LR2021Interface
     }
 
     using LR20x0Interface<LR2021>::applyRegulator;
+    using LR20x0Interface<LR2021>::fastModemConfigLost;
     using LR20x0Interface<LR2021>::isChannelActive;
     using LR20x0Interface<LR2021>::launchTransmit;
     using LR20x0Interface<LR2021>::startReceive;
@@ -230,6 +232,170 @@ static void test_lr20x0_startReceive_clears_a_cut_off_frame_from_the_rx_fifo()
     TEST_ASSERT_GREATER_THAN_INT_MESSAGE(clear, setRx, "RX FIFO cleared after RX was re-armed");
 }
 
+// The FLRC presets, run through reconfigure() against a chip that refuses a command meant for its other packet type, as
+// the LR2021 does. Its own instance: these leave the driver and chip state of the shared one alone.
+static TestLr2021Interface &lr2021FlrcInterface(RecordingHal &hal, Lr2021Model &chip)
+{
+    static RecordingLockingHal lockingHal(hal);
+    static TestLr2021Interface *iface = [] {
+        config.lora.region = meshtastic_Config_LoRaConfig_RegionCode_US;
+        initRegion();
+        return new TestLr2021Interface(&lockingHal);
+    }();
+    chip.attach(hal);
+    hal.irqPin = LR20X0_TEST_IRQ_PIN; // the other pins then read low, BUSY among them
+    return *iface;
+}
+
+static void lr2021UsePreset(TestLr2021Interface &iface, meshtastic_Config_LoRaConfig_RegionCode region,
+                            meshtastic_Config_LoRaConfig_ModemPreset preset)
+{
+    config.lora.region = region;
+    config.lora.use_preset = true;
+    config.lora.modem_preset = preset;
+    config.lora.tx_power = 10;
+    initRegion();
+    TEST_ASSERT_TRUE(iface.reconfigure());
+    TEST_ASSERT_EQUAL_MESSAGE(preset, config.lora.modem_preset, "preset was replaced");
+}
+
+static void assertLr2021FlrcFrame(const RecordingHal &hal, const Lr2021Model &chip)
+{
+    TEST_ASSERT_EQUAL_UINT8(RADIOLIB_LR2021_PACKET_TYPE_FLRC, chip.packetType);
+    TEST_ASSERT_FALSE_MESSAGE(chip.refused, "a command for the wrong packet type was sent");
+    const auto *sync = hal.last(op16(RADIOLIB_LR2021_CMD_SET_FLRC_SYNCWORD));
+    TEST_ASSERT_NOT_NULL(sync);
+    TEST_ASSERT_TRUE(*sync == std::vector<uint8_t>({0x02, 0x4C, 1, 0x2D, 0x4B, 0xD4, 0x93}));
+    // 32-bit preamble, 4-byte sync word; sent and matched as word 1, variable length, 2-byte CRC; 255 bytes, not the 127
+    // an SX128x stops at
+    const auto *packet = hal.last(op16(RADIOLIB_LR2021_CMD_SET_FLRC_PACKET_PARAMS));
+    TEST_ASSERT_NOT_NULL(packet);
+    TEST_ASSERT_TRUE(*packet == std::vector<uint8_t>({0x02, 0x49, 0x1E, 0x49, 0x00, 0xFF}));
+}
+
+// The modulation bytes are this chip's own codes for what test_sx128x_interface_sets_the_chip_up_for_each_fast_preset
+// sends an SX1280; the two must stay the same on air.
+static void test_lr20x0_sets_the_chip_up_for_each_flrc_preset()
+{
+    const struct {
+        meshtastic_Config_LoRaConfig_ModemPreset preset;
+        std::vector<uint8_t> modulation; // bit rate and bandwidth, coding rate and shaping
+    } cases[] = {
+        {meshtastic_Config_LoRaConfig_ModemPreset_FLRC_TURBO, {0x02, 0x48, 0x02, 0x25}},
+        {meshtastic_Config_LoRaConfig_ModemPreset_FLRC_FAST, {0x02, 0x48, 0x02, 0x05}},
+        {meshtastic_Config_LoRaConfig_ModemPreset_FLRC_MEDIUM, {0x02, 0x48, 0x04, 0x05}},
+        {meshtastic_Config_LoRaConfig_ModemPreset_FLRC_LONG, {0x02, 0x48, 0x07, 0x05}},
+    };
+    const meshtastic_Config_LoRaConfig saved = config.lora;
+    for (const auto &c : cases) {
+        RecordingHal &hal = freshHal();
+        static Lr2021Model chip;
+        auto &iface = lr2021FlrcInterface(hal, chip);
+        lr2021UsePreset(iface, meshtastic_Config_LoRaConfig_RegionCode_LORA_24, c.preset);
+        const auto *modulation = hal.last(op16(RADIOLIB_LR2021_CMD_SET_FLRC_MODULATION_PARAMS));
+        TEST_ASSERT_NOT_NULL(modulation);
+        TEST_ASSERT_TRUE(*modulation == c.modulation);
+        assertLr2021FlrcFrame(hal, chip);
+        TEST_ASSERT_FALSE_MESSAGE(iface.fastModemConfigLost(), "a chip just set up must pass the lost-settings check");
+        TEST_ASSERT_NOT_NULL(hal.last(op16(RADIOLIB_LR2021_CMD_SET_RX)));
+    }
+    config.lora = saved;
+    initRegion();
+}
+
+// Out to FLRC and back must leave LoRa as it was, in the same band and across to sub-GHz.
+static void test_lr20x0_goes_from_lora_to_flrc_and_back()
+{
+    const meshtastic_Config_LoRaConfig saved = config.lora;
+    RecordingHal &hal = freshHal();
+    static Lr2021Model chip;
+    auto &iface = lr2021FlrcInterface(hal, chip);
+    const auto LORA_24 = meshtastic_Config_LoRaConfig_RegionCode_LORA_24;
+    // Twice, so that the second is the same-band path and its settings are the ones to come back to
+    lr2021UsePreset(iface, LORA_24, meshtastic_Config_LoRaConfig_ModemPreset_LONG_FAST);
+    lr2021UsePreset(iface, LORA_24, meshtastic_Config_LoRaConfig_ModemPreset_LONG_FAST);
+    const uint16_t loraOps[] = {RADIOLIB_LR2021_CMD_SET_LORA_MODULATION_PARAMS, RADIOLIB_LR2021_CMD_SET_LORA_PACKET_PARAMS,
+                                RADIOLIB_LR2021_CMD_SET_LORA_SYNCWORD};
+    std::vector<std::vector<uint8_t>> before;
+    for (uint16_t op : loraOps)
+        before.push_back(*hal.last(op16(op)));
+
+    lr2021UsePreset(iface, LORA_24, meshtastic_Config_LoRaConfig_ModemPreset_FLRC_FAST);
+    assertLr2021FlrcFrame(hal, chip);
+
+    hal.transactions.clear();
+    lr2021UsePreset(iface, LORA_24, meshtastic_Config_LoRaConfig_ModemPreset_LONG_FAST);
+    TEST_ASSERT_EQUAL_UINT8(RADIOLIB_LR2021_PACKET_TYPE_LORA, chip.packetType);
+    for (size_t i = 0; i < before.size(); i++) {
+        const auto *after = hal.last(op16(loraOps[i]));
+        TEST_ASSERT_NOT_NULL(after);
+        TEST_ASSERT_TRUE_MESSAGE(*after == before[i], "LoRa came back with other settings");
+    }
+
+    lr2021UsePreset(iface, LORA_24, meshtastic_Config_LoRaConfig_ModemPreset_FLRC_FAST);
+    lr2021UsePreset(iface, meshtastic_Config_LoRaConfig_RegionCode_US, meshtastic_Config_LoRaConfig_ModemPreset_LONG_FAST);
+    TEST_ASSERT_EQUAL_UINT8(RADIOLIB_LR2021_PACKET_TYPE_LORA, chip.packetType);
+    TEST_ASSERT_FALSE_MESSAGE(chip.refused, "a command for the wrong packet type was sent");
+    config.lora = saved;
+    initRegion();
+}
+
+// A quiet channel is free, a strong signal is not, neither by a LoRa scan, and a chip that silently reset is set up
+// again before anything is sent.
+static void test_lr20x0_flrc_send_check_finds_a_reset_chip()
+{
+    const meshtastic_Config_LoRaConfig saved = config.lora;
+    RecordingHal &hal = freshHal();
+    static Lr2021Model chip;
+    auto &iface = lr2021FlrcInterface(hal, chip);
+    lr2021UsePreset(iface, meshtastic_Config_LoRaConfig_RegionCode_LORA_24, meshtastic_Config_LoRaConfig_ModemPreset_FLRC_FAST);
+    TEST_ASSERT_FALSE(iface.isChannelActive());
+    chip.rssiRaw = 50;
+    TEST_ASSERT_TRUE(iface.isChannelActive());
+    chip.rssiRaw = 120;
+    TEST_ASSERT_EQUAL_UINT32(0, hal.count(op16(RADIOLIB_LR2021_CMD_SET_LORA_CAD)));
+
+    chip.reset();
+    TEST_ASSERT_TRUE(iface.fastModemConfigLost());
+    hal.transactions.clear();
+    TEST_ASSERT_TRUE_MESSAGE(iface.isChannelActive(), "a chip on its defaults was reported ready to send");
+    assertLr2021FlrcFrame(hal, chip);
+    TEST_ASSERT_FALSE(iface.isChannelActive());
+    config.lora = saved;
+    initRegion();
+}
+
+// A packet over 127 bytes goes out whole, and the receiver is opened to full length again after it.
+static void test_lr20x0_flrc_sends_a_packet_longer_than_an_sx128x_can()
+{
+    const meshtastic_Config_LoRaConfig saved = config.lora;
+    RecordingHal &hal = freshHal();
+    static Lr2021Model chip;
+    auto &iface = lr2021FlrcInterface(hal, chip);
+    lr2021UsePreset(iface, meshtastic_Config_LoRaConfig_RegionCode_LORA_24, meshtastic_Config_LoRaConfig_ModemPreset_FLRC_FAST);
+    TEST_ASSERT_EQUAL_INT16(RADIOLIB_ERR_NONE, iface.launchTransmit(200));
+    TEST_ASSERT_EQUAL_UINT32(1, hal.count(op16(RADIOLIB_LR2021_CMD_SET_TX)));
+    const auto *packet = hal.last(op16(RADIOLIB_LR2021_CMD_SET_FLRC_PACKET_PARAMS));
+    TEST_ASSERT_TRUE(*packet == std::vector<uint8_t>({0x02, 0x49, 0x1E, 0x49, 0x00, 200}));
+    iface.startReceive();
+    assertLr2021FlrcFrame(hal, chip);
+    config.lora = saved;
+    initRegion();
+}
+
+// FLRC only, and only at 2.4 GHz: the presets are not defined below it, and this driver has no GFSK.
+static void test_lr20x0_runs_only_the_flrc_presets()
+{
+    RecordingHal &hal = freshHal();
+    static Lr2021Model chip;
+    auto &iface = lr2021FlrcInterface(hal, chip);
+    const auto LORA_24 = meshtastic_Config_LoRaConfig_RegionCode_LORA_24;
+    TEST_ASSERT_TRUE(iface.canRunPreset(LORA_24, meshtastic_Config_LoRaConfig_ModemPreset_FLRC_LONG));
+    TEST_ASSERT_FALSE(iface.canRunPreset(LORA_24, meshtastic_Config_LoRaConfig_ModemPreset_GFSK_LONG));
+    TEST_ASSERT_FALSE(
+        iface.canRunPreset(meshtastic_Config_LoRaConfig_RegionCode_EU_868, meshtastic_Config_LoRaConfig_ModemPreset_FLRC_LONG));
+}
+
 static void runLr20x0InterfaceTests()
 {
     RUN_TEST(test_lr20x0_isChannelActive_starts_a_cad_the_chip_accepts);
@@ -240,4 +406,9 @@ static void runLr20x0InterfaceTests()
     RUN_TEST(test_lr20x0_applyRegulator_sends_SetRegMode_from_standby_rc);
     RUN_TEST(test_lr20x0_applyRegulator_keeps_a_refused_SetRegMode_to_itself);
     RUN_TEST(test_lr20x0_startReceive_clears_a_cut_off_frame_from_the_rx_fifo);
+    RUN_TEST(test_lr20x0_sets_the_chip_up_for_each_flrc_preset);
+    RUN_TEST(test_lr20x0_goes_from_lora_to_flrc_and_back);
+    RUN_TEST(test_lr20x0_flrc_send_check_finds_a_reset_chip);
+    RUN_TEST(test_lr20x0_flrc_sends_a_packet_longer_than_an_sx128x_can);
+    RUN_TEST(test_lr20x0_runs_only_the_flrc_presets);
 }

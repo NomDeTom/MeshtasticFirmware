@@ -100,7 +100,7 @@ class RadioInterface
     uint8_t sf = 9;
     uint8_t cr = 5;
 
-    // FLRC/GFSK presets (SX128x, SX126x). Their scheduling timing comes from RadioLibInterface::getRadioTiming().
+    // FLRC/GFSK presets (SX128x, LR2021, SX126x). Their scheduling timing comes from RadioLibInterface::getRadioTiming().
     FastModemParams fastModem;
     bool isFastModem() const { return HAS_FAST_MODEM && fastModem.modulation != MODULATION_LORA; }
 
@@ -207,7 +207,7 @@ class RadioInterface
     virtual bool supportsSubGhz() { return true; }
 
 #if !MESHTASTIC_EXCLUDE_FAST_MODEM
-    /// Whether the chip can run the FLRC/GFSK presets of this modulation (SX128x: both; SX126x: GFSK)
+    /// Whether the chip can run the FLRC/GFSK presets of this modulation (SX128x: both; SX126x: GFSK; LR2021: FLRC)
     virtual bool supportsModulation(RadioModulation m) { return m == MODULATION_LORA; }
 
     /// Whether the chip has the modulation preset needs in region (UNSET: the running one). Always true for LoRa presets.

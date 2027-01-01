@@ -99,8 +99,6 @@ template <class T> class SX128xInterface : public RadioLibInterface
     void applyCadDetPeak();
 
   private:
-    // Bench: 16- and 24-bit FLRC preambles lost every packet at 650 kb/s CR 1/2; 32 bits worked at every rate and CR
-    static const uint8_t FLRC_PREAMBLE_BITS = 32;
     static const uint8_t GFSK_PREAMBLE_BITS = 24;
     RadioModulation activeModulation = MODULATION_LORA; // modem currently programmed in the chip
     /** Maximum-length filter the chip takes in the current FLRC/GFSK modem */

@@ -15,7 +15,8 @@ enum RadioModulation : uint8_t { MODULATION_LORA = 0, MODULATION_GFSK, MODULATIO
 /// Sync word of every non-LoRa preset. No chip resets to it, so reading it back shows whether the chip kept its settings
 static constexpr uint8_t FAST_SYNC_WORD[4] = {0x2D, 0x4B, 0xD4, 0x93};
 
-/// Physical parameters of the FLRC / GFSK presets: SX128x at 2.4 GHz (FLRC and GFSK), SX126x sub-GHz (GFSK).
+/// Physical parameters of the FLRC / GFSK presets: SX128x at 2.4 GHz (FLRC and GFSK), LR2021 at
+/// 2.4 GHz (FLRC), SX126x sub-GHz (GFSK).
 struct FastModemParams {
     RadioModulation modulation = MODULATION_LORA;
     uint16_t bitrateKbps = 0; // raw on-air bit rate
@@ -37,10 +38,15 @@ inline uint32_t gfskPacketTimeUs(uint32_t pl, uint32_t bitrateKbps, uint32_t pre
     return (bits * 1000 + bitrateKbps - 1) / bitrateKbps;
 }
 
-/// Longest FLRC frame of the SX128x, header included. Nothing splits or refuses a longer packet, here or in RadioLib
+/// FLRC preamble, the same on every chip. Bench (SX1280): 16 and 24 bits lost every packet at 650 kb/s CR 1/2; 32 bits worked
+/// at every rate and CR
+static constexpr uint8_t FLRC_PREAMBLE_BITS = 32;
+
+/// Longest FLRC frame of the SX128x, header included. Nothing splits or refuses a longer packet, here or in RadioLib.
+/// The LR2021 takes 511 bytes, so a longer packet from one reaches other LR2021s but no SX128x
 static constexpr uint8_t FLRC_MAX_FRAME_LEN = 127;
 
-/// Time on air of an FLRC frame of len bytes (SX1280 datasheet 7.3.4), in microseconds
+/// Time on air of an FLRC frame of len bytes (SX1280 datasheet 7.3.4, LR20xx 18.3), in microseconds
 inline uint32_t flrcPacketTimeUs(uint32_t len, uint32_t bitrateKbps, uint8_t crNum, uint8_t crDen, uint32_t preambleBits)
 {
     uint32_t uncoded = preambleBits + 21 + 32 + 16; // preamble, sync word header, sync word, header

@@ -65,7 +65,7 @@ static const meshtastic_Config_LoRaConfig_ModemPreset PRESETS_NARROW[] = {PRESET
 static const meshtastic_Config_LoRaConfig_ModemPreset PRESETS_TINY[] = {PRESET(TINY_FAST), PRESET(TINY_SLOW), MODEM_PRESET_END};
 
 #if !MESHTASTIC_EXCLUDE_FAST_MODEM
-// LORA_24: the standard LoRa presets plus the SX128x FLRC/GFSK ones (applyModemConfig() refuses those on other chips)
+// LORA_24: the standard LoRa presets plus FLRC (SX128x, LR2021) and GFSK (SX128x); applyModemConfig() refuses what the chip lacks
 static const meshtastic_Config_LoRaConfig_ModemPreset PRESETS_24[] = {
     PRESET(LONG_FAST),  PRESET(LONG_SLOW),     PRESET(MEDIUM_SLOW), PRESET(MEDIUM_FAST), PRESET(SHORT_SLOW),
     PRESET(SHORT_FAST), PRESET(LONG_MODERATE), PRESET(SHORT_TURBO), PRESET(LONG_TURBO),  PRESET(MEDIUM_TURBO),
