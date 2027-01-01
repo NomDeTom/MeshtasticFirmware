@@ -401,7 +401,7 @@ bool RF95Interface::isChannelActive()
     if (result == RADIOLIB_ERR_NONE) {
         result = lora->scanChannel();
 
-        if (result == RADIOLIB_PREAMBLE_DETECTED) {
+        if (result == RADIOLIB_LORA_DETECTED) {
             // LOG_DEBUG("Channel is busy");
             return true;
         }
