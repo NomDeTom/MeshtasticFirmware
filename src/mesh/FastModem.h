@@ -33,7 +33,7 @@ inline uint32_t gfskPacketTimeUs(uint32_t pl, uint32_t bitrateKbps, uint32_t pre
     return (bits * 1000 + bitrateKbps - 1) / bitrateKbps;
 }
 
-/// Longest FLRC frame of the SX128x; packets are not split, so it bounds the packet too
+/// Longest FLRC frame of the SX128x, header included. Nothing splits or refuses a longer packet: its transmit fails
 static constexpr uint8_t FLRC_MAX_FRAME_LEN = 127;
 
 /// Time on air of an FLRC frame of len bytes (SX1280 datasheet 7.3.4), in microseconds

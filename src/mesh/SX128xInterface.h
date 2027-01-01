@@ -24,11 +24,6 @@ template <class T> class SX128xInterface : public RadioLibInterface
 
     bool supportsModulation(RadioModulation m) override { return true; }
 
-    size_t getMaxFrameLen() const override
-    {
-        return fastModem.modulation == MODULATION_FLRC ? FLRC_MAX_FRAME_LEN : MAX_LORA_PAYLOAD_LEN;
-    }
-
     /// Apply any radio provisioning changes
     /// Make sure the Driver is properly configured before calling init().
     /// \return true if initialisation succeeded.
@@ -104,6 +99,11 @@ template <class T> class SX128xInterface : public RadioLibInterface
     static const uint8_t FLRC_PREAMBLE_BITS = 32;
     static const uint8_t GFSK_PREAMBLE_BITS = 24;
     RadioModulation activeModulation = MODULATION_LORA; // modem currently programmed in the chip
+    /** Maximum-length filter the chip takes in the current FLRC/GFSK modem */
+    uint8_t chipMaxFrameLen() const
+    {
+        return fastModem.modulation == MODULATION_FLRC ? FLRC_MAX_FRAME_LEN : MAX_LORA_PAYLOAD_LEN;
+    }
     /** begin() for the configured modem: LoRa, or the FLRC/GFSK preset in fastModem */
     int16_t beginModem();
     uint32_t fastPacketTimeMsec(uint32_t pl);

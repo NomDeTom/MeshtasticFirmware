@@ -82,13 +82,6 @@ Allocator<meshtastic_MeshPacket> &packetPool = staticPool;
 
 static uint8_t bytes[MAX_LORA_PAYLOAD_LEN + 1] __attribute__((__aligned__));
 
-/// Longest frame the radio can send right now: shorter than LoRa's in the SX128x FLRC presets
-static size_t maxFrameLen()
-{
-    const RadioInterface *radio = HAS_FAST_MODEM && router ? router->getRadioIface() : nullptr;
-    return radio ? radio->getMaxFrameLen() : MAX_LORA_PAYLOAD_LEN;
-}
-
 ChannelIndex getEffectiveChannelIndex(const meshtastic_MeshPacket *p)
 {
     ChannelIndex chIndex = p->channel;
@@ -719,9 +712,9 @@ ErrorCode Router::send(meshtastic_MeshPacket *p)
 
     // Only already-encrypted frames (relayed, phone-sourced) reach here oversized; perhapsEncode()
     // bounds everything it encodes. No NAK: p->channel is a wire hash by now, not an index.
-    if (p->encrypted.size > maxFrameLen() - MESHTASTIC_HEADER_LENGTH) {
+    if (p->encrypted.size > MAX_RADIO_PAYLOAD_LEN) {
         LOG_WARN("Drop 0x%08x: payload %u exceeds radio capacity %u", p->id, (unsigned)p->encrypted.size,
-                 (unsigned)(maxFrameLen() - MESHTASTIC_HEADER_LENGTH));
+                 (unsigned)MAX_RADIO_PAYLOAD_LEN);
         packetPool.release(p);
         return meshtastic_Routing_Error_TOO_LARGE;
     }
@@ -737,7 +730,7 @@ ErrorCode Router::sendTransparent(meshtastic_MeshPacket *p)
         return ERRNO_NO_INTERFACES;
     }
     // No duty-cycle or channel-utilization check: airtime rules are the client's in this mode.
-    if (p->encrypted.size > maxFrameLen() - MESHTASTIC_HEADER_LENGTH) {
+    if (p->encrypted.size > MAX_RADIO_PAYLOAD_LEN) {
         packetPool.release(p);
         return meshtastic_Routing_Error_TOO_LARGE;
     }
@@ -1297,7 +1290,7 @@ static bool signedDataFits(meshtastic_Data *d)
     size_t encodedSize;
     const bool sized = pb_get_encoded_size(&encodedSize, &meshtastic_Data_msg, d);
     d->xeddsa_signature.size = prevSize;
-    return sized && encodedSize + MESHTASTIC_HEADER_LENGTH <= maxFrameLen();
+    return sized && encodedSize + MESHTASTIC_HEADER_LENGTH <= MAX_LORA_PAYLOAD_LEN;
 }
 #endif
 
@@ -1488,7 +1481,7 @@ meshtastic_Routing_Error perhapsEncode(meshtastic_MeshPacket *p)
             }
         } */
 
-        if (numbytes + MESHTASTIC_HEADER_LENGTH > maxFrameLen())
+        if (numbytes + MESHTASTIC_HEADER_LENGTH > MAX_LORA_PAYLOAD_LEN)
             return meshtastic_Routing_Error_TOO_LARGE;
 
         // printBytes("plaintext", bytes, numbytes);
@@ -1520,7 +1513,7 @@ meshtastic_Routing_Error perhapsEncode(meshtastic_MeshPacket *p)
         // an error and then go on to encode the packet successfully.
         if (ackFallback || wouldEncryptWithPKC(p, chIndex, haveDestKey)) {
             LOG_DEBUG("Use PKI");
-            if (numbytes + MESHTASTIC_HEADER_LENGTH + MESHTASTIC_PKC_OVERHEAD > maxFrameLen())
+            if (numbytes + MESHTASTIC_HEADER_LENGTH + MESHTASTIC_PKC_OVERHEAD > MAX_LORA_PAYLOAD_LEN)
                 return meshtastic_Routing_Error_TOO_LARGE;
             // Check for a usable public key for the destination (NodeDB or a pending key-verification key)
             if (!haveDestKey) {
@@ -1549,7 +1542,7 @@ meshtastic_Routing_Error perhapsEncode(meshtastic_MeshPacket *p)
                 return meshtastic_Routing_Error_PKI_FAILED;
             }
             const bool useAead = channels.isAEADEnabled(chIndex);
-            if (useAead && numbytes + MESHTASTIC_HEADER_LENGTH + MESHTASTIC_AEAD_OVERHEAD > maxFrameLen())
+            if (useAead && numbytes + MESHTASTIC_HEADER_LENGTH + MESHTASTIC_AEAD_OVERHEAD > MAX_LORA_PAYLOAD_LEN)
                 return meshtastic_Routing_Error_TOO_LARGE;
 
             hash = channels.setActiveByIndex(chIndex);
