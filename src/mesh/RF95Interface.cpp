@@ -215,7 +215,7 @@ bool RF95Interface::reinitChip()
     LOG_INFO("Power output set to %d", power);
 
     if (res == RADIOLIB_ERR_NONE)
-        res = lora->setCRC(RADIOLIB_SX126X_LORA_CRC_ON);
+        res = lora->setCRC(true);
 
     if (res != RADIOLIB_ERR_NONE)
         LOG_ERROR("RF95 re-init failed %s%d", radioLibErr, res);
