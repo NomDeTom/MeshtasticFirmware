@@ -100,7 +100,7 @@ class RadioInterface
     uint8_t sf = 9;
     uint8_t cr = 5;
 
-    // GFSK presets (SX126x). Their scheduling timing comes from RadioLibInterface::getRadioTiming().
+    // FLRC/GFSK presets (SX128x, SX126x). Their scheduling timing comes from RadioLibInterface::getRadioTiming().
     FastModemParams fastModem;
     bool isFastModem() const { return HAS_FAST_MODEM && fastModem.modulation != MODULATION_LORA; }
 
@@ -202,8 +202,11 @@ class RadioInterface
     /// multiband chips like the LR1121 keep the default.
     virtual bool supportsSubGhz() { return true; }
 
-    /// Whether the chip can run the presets of this modulation
+    /// Whether the chip can run the FLRC/GFSK presets of this modulation (SX128x: both; SX126x: GFSK)
     virtual bool supportsModulation(RadioModulation m) { return m == MODULATION_LORA; }
+
+    /// Longest frame, header included, the current modem can carry
+    virtual size_t getMaxFrameLen() const { return MAX_LORA_PAYLOAD_LEN; }
 
     /// Prepare hardware for sleep.  Call this _only_ for deep sleep, not needed for light sleep.
     virtual bool sleep() { return true; }

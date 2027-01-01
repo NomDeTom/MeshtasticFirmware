@@ -162,13 +162,16 @@ class AuthPipelineRadio : public RadioInterface
         return true;
     }
     uint32_t getPacketTime(uint32_t, bool = false) override { return 7; }
+    size_t getMaxFrameLen() const override { return maxFrameLen; }
     void reset()
     {
+        maxFrameLen = MAX_LORA_PAYLOAD_LEN;
         sendCalls = cancelCalls = findCalls = removeCalls = 0;
         failSend = false;
         lastSent = meshtastic_MeshPacket_init_zero;
     }
 
+    size_t maxFrameLen = MAX_LORA_PAYLOAD_LEN;
     bool failSend = false;
     meshtastic_MeshPacket lastSent = meshtastic_MeshPacket_init_zero;
     uint32_t sendCalls = 0;
@@ -943,6 +946,44 @@ void test_B3_local_oversized_broadcast_not_signed(void)
 
     TEST_ASSERT_EQUAL(DECODE_SUCCESS, roundTrip(&p));
     TEST_ASSERT_EQUAL_MESSAGE(0, p.decoded.xeddsa_signature.size, "oversized broadcast must not be signed");
+}
+
+// B25: a modem with shorter frames (SX128x FLRC: 127 bytes) bounds the packet and its signature the same way: every size
+// that fits unsigned is deliverable, and a longer one is refused here instead of failing at the radio.
+void test_B25_short_frame_modem_bounds_packet_and_signature(void)
+{
+    uint8_t pub[32], priv[32];
+    crypto->generateKeyPair(pub, priv);
+    mockNodeDB->addNode(LOCAL_NODE);
+    mockNodeDB->setPublicKey(LOCAL_NODE, pub);
+    pipelineRadio->maxFrameLen = FLRC_MAX_FRAME_LEN;
+
+    unsigned signedCount = 0, unsignedCount = 0, refused = 0;
+    for (size_t len = 1; len <= FLRC_MAX_FRAME_LEN; len++) {
+        meshtastic_MeshPacket p = makeDecoded(LOCAL_NODE, NODENUM_BROADCAST, meshtastic_PortNum_TEXT_MESSAGE_APP, len);
+        const meshtastic_Routing_Error err = perhapsEncode(&p);
+        if (err == meshtastic_Routing_Error_TOO_LARGE) {
+            refused++;
+            continue;
+        }
+        TEST_ASSERT_EQUAL(meshtastic_Routing_Error_NONE, err);
+        TEST_ASSERT_EQUAL_MESSAGE(0, refused, "a longer packet must not fit where a shorter one did not");
+        TEST_ASSERT_TRUE(p.encrypted.size + MESHTASTIC_HEADER_LENGTH <= FLRC_MAX_FRAME_LEN);
+        TEST_ASSERT_EQUAL(DECODE_SUCCESS, perhapsDecode(&p));
+        (p.decoded.xeddsa_signature.size ? signedCount : unsignedCount)++;
+    }
+    TEST_ASSERT_TRUE(signedCount > 0);
+    TEST_ASSERT_TRUE(unsignedCount > 0);
+    TEST_ASSERT_TRUE(refused > 0 && refused < 32);
+
+    // An already encrypted packet (a relay, or one from the phone) is refused on the way to the radio
+    meshtastic_MeshPacket *relayed = packetPool.allocZeroed();
+    relayed->from = REMOTE_NODE;
+    relayed->to = NODENUM_BROADCAST;
+    relayed->which_payload_variant = meshtastic_MeshPacket_encrypted_tag;
+    relayed->encrypted.size = FLRC_MAX_FRAME_LEN - MESHTASTIC_HEADER_LENGTH + 1;
+    TEST_ASSERT_EQUAL(meshtastic_Routing_Error_TOO_LARGE, pipelineRouter->sendTransparent(relayed));
+    TEST_ASSERT_EQUAL(0, pipelineRadio->sendCalls);
 }
 
 // B4: F2 regression sweep - every broadcast payload size that fits a LoRa frame unsigned must
@@ -3258,6 +3299,7 @@ void setup()
     RUN_TEST(test_B22_traceroute_never_signed);
     RUN_TEST(test_B23_unicast_position_signing_follows_policy);
     RUN_TEST(test_B24_licensed_ack_carries_proof_not_signature);
+    RUN_TEST(test_B25_short_frame_modem_bounds_packet_and_signature);
 
     printf("\n=== Group C: routing pipeline authentication ordering ===\n");
     RUN_TEST(test_C1_invalid_first_copy_does_not_poison_valid_same_id);

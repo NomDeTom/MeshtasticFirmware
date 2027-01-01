@@ -1609,7 +1609,14 @@ static void test_fastPreset_fallsBackToRegionDefaultWhenChipCannotRunIt()
     TEST_ASSERT_EQUAL(MODULATION_GFSK, sx126x.modulation());
     TEST_ASSERT_EQUAL(meshtastic_Config_LoRaConfig_ModemPreset_GFSK_FAST, config.lora.modem_preset);
 
-    // The GFSK presets are EU_868 only: elsewhere even a capable chip falls back
+    // FLRC exists only at 2.4 GHz: in a sub-GHz region even a GFSK-capable chip falls back
+    config.lora.modem_preset = meshtastic_Config_LoRaConfig_ModemPreset_FLRC_FAST;
+    ModulationTestRadio subGhz(true);
+    TEST_ASSERT_TRUE(subGhz.reconfigure());
+    TEST_ASSERT_FALSE(subGhz.fast());
+    TEST_ASSERT_EQUAL(regionDefault, config.lora.modem_preset);
+
+    // Of the sub-GHz regions only EU_868 has the GFSK presets: elsewhere even a capable chip falls back
     config.lora.region = meshtastic_Config_LoRaConfig_RegionCode_US;
     config.lora.modem_preset = meshtastic_Config_LoRaConfig_ModemPreset_GFSK_FAST;
     initRegion();

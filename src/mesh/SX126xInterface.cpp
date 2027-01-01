@@ -275,6 +275,8 @@ int16_t SX126xInterface::beginModem(bool useRegulatorLDO)
 
 int16_t SX126xInterface::setGfskFrame()
 {
+    // Not LoRa-compatible on air. The same sync word, CRC and length field as the SX128x GFSK presets, but the
+    // preamble is longer here (GFSK_PREAMBLE_BITS) and the length field is 8 bits, not 9.
     // Not const: setSyncWord() takes a mutable buffer.
     uint8_t gfskSyncWord[4] = {0x2D, 0x4B, 0xD4, 0x93};
     int16_t err = lora.setSyncWord(gfskSyncWord, sizeof(gfskSyncWord));

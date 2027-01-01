@@ -60,6 +60,13 @@ static const meshtastic_Config_LoRaConfig_ModemPreset PRESETS_NARROW[] = {PRESET
 
 static const meshtastic_Config_LoRaConfig_ModemPreset PRESETS_TINY[] = {PRESET(TINY_FAST), PRESET(TINY_SLOW), MODEM_PRESET_END};
 
+// LORA_24: the standard LoRa presets plus the SX128x FLRC/GFSK ones (applyModemConfig() refuses those on other chips)
+static const meshtastic_Config_LoRaConfig_ModemPreset PRESETS_24[] = {
+    PRESET(LONG_FAST),  PRESET(LONG_SLOW),     PRESET(MEDIUM_SLOW), PRESET(MEDIUM_FAST), PRESET(SHORT_SLOW),
+    PRESET(SHORT_FAST), PRESET(LONG_MODERATE), PRESET(SHORT_TURBO), PRESET(LONG_TURBO),  PRESET(MEDIUM_TURBO),
+    PRESET(FLRC_TURBO), PRESET(FLRC_FAST),     PRESET(FLRC_MEDIUM), PRESET(FLRC_LONG),   PRESET(GFSK_TURBO),
+    PRESET(GFSK_FAST),  PRESET(GFSK_MEDIUM),   PRESET(GFSK_LONG),   MODEM_PRESET_END};
+
 // The EU_868/EU_866/EU_N_868 trio share the 868 band but own mutually exclusive preset
 // profiles. Selecting a preset locked to a sibling swaps the region to that sibling (see
 // regionSwapForPreset), so from any region in the trio every one of these presets is
@@ -92,6 +99,7 @@ static bool isSwappableEuRegion(meshtastic_Config_LoRaConfig_RegionCode code)
 // presets, spacing, padding, audio, licensed, text throttle, position throttle, telemetry throttle
 const RegionProfile PROFILE_STD = {PRESETS_STD, 0, 0, true, false, 0, 1, 1};
 const RegionProfile PROFILE_EU868 = {PRESETS_EU_868, 0, 0, false, false, 0, 1, 1};
+const RegionProfile PROFILE_24 = {PRESETS_24, 0, 0, true, false, 0, 1, 1};
 const RegionProfile PROFILE_UNDEF = {PRESETS_UNDEF, 0, 0, true, false, 0, 1, 1};
 const RegionProfile PROFILE_LITE = {PRESETS_LITE, 0.4, 0.0375f, false, false, 0, 10, 10};
 const RegionProfile PROFILE_NARROW = {PRESETS_NARROW, 0, 0.0104f, true, false, 0, 1, 1};
@@ -355,7 +363,7 @@ const RegionInfo regions[] = {
     /*
        2.4 GHZ WLAN Band equivalent. Only for SX128x chips.
     */
-    RDEF(LORA_24, 2400.0f, 2483.5f, 100, 10, false, true, PROFILE_STD, PRESET(LONG_FAST), 0),
+    RDEF(LORA_24, 2400.0f, 2483.5f, 100, 10, false, true, PROFILE_24, PRESET(LONG_FAST), 0),
 
     /*
         This needs to be last. Same as US.

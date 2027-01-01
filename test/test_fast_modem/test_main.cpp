@@ -1,4 +1,4 @@
-// Unit tests for the GFSK airtime formula (src/mesh/FastModem.h) and preset table (src/mesh/MeshRadio.h).
+// Unit tests for the GFSK/FLRC airtime formulas (src/mesh/FastModem.h) and preset table (src/mesh/MeshRadio.h).
 // Why: retry timeouts and duty-cycle accounting use this airtime, and a preset wider than its channel breaks the
 // EU_868 limits silently. Regression guarded: a preset edit that no longer fits 250 kHz, or a wrong overhead.
 #include "Arduino.h"
@@ -31,9 +31,35 @@ static void test_gfskPresets_fitTheirChannelAndFilter()
         TEST_ASSERT_TRUE(occupied <= p.rxBwKHz);
         TEST_ASSERT_TRUE(p.rxBwKHz <= p.bwKHz);
         TEST_ASSERT_EQUAL_FLOAT(250.0f, p.bwKHz);
-        TEST_ASSERT_FALSE(fastModemParams(preset, true, p)); // sub-GHz only
+    }
+}
+
+static void test_flrcAirtime()
+{
+    // FLRC_TURBO, CR 1/1, longest frame: 101 uncoded + 1032 bits at 1300 kb/s
+    TEST_ASSERT_EQUAL_UINT32(871, flrcPacketTimeUs(FLRC_MAX_FRAME_LEN, 1300, 1, 1, 32));
+    // FLRC_MEDIUM, CR 1/2: 101 + (1032 + 6) * 2 bits at 650 kb/s
+    TEST_ASSERT_EQUAL_UINT32(3349, flrcPacketTimeUs(FLRC_MAX_FRAME_LEN, 650, 1, 2, 32));
+}
+
+static void test_flrcPresets_are24GHzOnly()
+{
+    for (int i = PRESET(FLRC_TURBO); i <= PRESET(FLRC_LONG); i++) {
+        const auto preset = (meshtastic_Config_LoRaConfig_ModemPreset)i;
+        FastModemParams p;
+        TEST_ASSERT_TRUE(isFastModemPreset(preset));
+        TEST_ASSERT_TRUE(fastModemParams(preset, true, p));
+        TEST_ASSERT_EQUAL(MODULATION_FLRC, p.modulation);
+        TEST_ASSERT_FALSE(fastModemParams(preset, false, p));
         TEST_ASSERT_EQUAL(MODULATION_LORA, p.modulation);
     }
+    // The GFSK presets share their numbers across bands, with other rates at 2.4 GHz
+    FastModemParams p;
+    TEST_ASSERT_TRUE(fastModemParams(PRESET(GFSK_LONG), true, p));
+    TEST_ASSERT_EQUAL(MODULATION_GFSK, p.modulation);
+    TEST_ASSERT_EQUAL_UINT16(250, p.bitrateKbps);
+    // 68..71 are unassigned
+    TEST_ASSERT_FALSE(fastModemParams((meshtastic_Config_LoRaConfig_ModemPreset)68, true, p));
 }
 
 static void test_loraPresets_areNotFastModem()
@@ -52,6 +78,8 @@ void setup()
     UNITY_BEGIN();
     RUN_TEST(test_gfskAirtime);
     RUN_TEST(test_gfskPresets_fitTheirChannelAndFilter);
+    RUN_TEST(test_flrcAirtime);
+    RUN_TEST(test_flrcPresets_are24GHzOnly);
     RUN_TEST(test_loraPresets_areNotFastModem);
     exit(UNITY_END());
 }

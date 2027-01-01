@@ -381,8 +381,13 @@ typedef enum _meshtastic_Config_LoRaConfig_ModemPreset {
  This preset performs similarly to MEDIUM_FAST, but with 500kHz bandwidth.
  It is not legal to use in all regions due to this wider bandwidth. */
     meshtastic_Config_LoRaConfig_ModemPreset_MEDIUM_TURBO = 16,
-    /* SX126x GFSK presets, EU_868 only (local extension, not in upstream meshtastic/protobufs):
- 150 kb/s, 100 kb/s, 50 kb/s, 25 kb/s */
+    /* SX128x non-LoRa presets, LORA_24 region only (local extension, not in upstream meshtastic/protobufs).
+ FLRC: 1300 kb/s CR1/1, 1300 kb/s CR1/2, 650 kb/s CR1/2, 260 kb/s CR1/2 */
+    meshtastic_Config_LoRaConfig_ModemPreset_FLRC_TURBO = 64,
+    meshtastic_Config_LoRaConfig_ModemPreset_FLRC_FAST = 65,
+    meshtastic_Config_LoRaConfig_ModemPreset_FLRC_MEDIUM = 66,
+    meshtastic_Config_LoRaConfig_ModemPreset_FLRC_LONG = 67,
+    /* GFSK: 2000 kb/s, 1000 kb/s, 500 kb/s, 250 kb/s */
     meshtastic_Config_LoRaConfig_ModemPreset_GFSK_TURBO = 72,
     meshtastic_Config_LoRaConfig_ModemPreset_GFSK_FAST = 73,
     meshtastic_Config_LoRaConfig_ModemPreset_GFSK_MEDIUM = 74,

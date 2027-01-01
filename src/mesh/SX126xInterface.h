@@ -50,6 +50,8 @@ class SX126xInterface : public RadioLibInterface
     /** lora.begin() with the current settings. SX126x::begin() is not virtual: each chip type has its own */
     virtual int16_t beginChip(bool useRegulatorLDO) = 0;
 
+    // GFSK presets: the SX128x ones' sync word (2D 4B D4 93), 2-byte CRC and variable length, but a 32-bit preamble
+    // (24 there) and an 8-bit length field (9 there), so the airtime formulas differ
     static const uint8_t GFSK_PREAMBLE_BITS = 32;
 
     /** lora.beginFSK() with the current GFSK preset, the same way: each chip type has its own */
@@ -104,7 +106,8 @@ class SX126xInterface : public RadioLibInterface
         return isFastModem() ? gfskPacketTimeMsec(pl) : computePacketTime(lora, pl, received);
     }
 
-    bool supportsModulation(RadioModulation m) override { return m == MODULATION_LORA || m == MODULATION_GFSK; }
+    /// The GFSK presets (sub-GHz); FLRC is an SX128x modulation
+    bool supportsModulation(RadioModulation m) override { return m != MODULATION_FLRC; }
 
     bool readRxHeaderInfo(uint8_t &cr, bool &hasCRC) override
     {

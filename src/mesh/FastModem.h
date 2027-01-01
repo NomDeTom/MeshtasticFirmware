@@ -2,28 +2,45 @@
 
 #include <stdint.h>
 
-// Build flag for images with no room for GFSK (STM32WL): with this false the compiler drops the code behind it
+// Build flag for images with no room for GFSK/FLRC (STM32WL): with this false the compiler drops the code behind it
 #if MESHTASTIC_EXCLUDE_FAST_MODEM
 static constexpr bool HAS_FAST_MODEM = false;
 #else
 static constexpr bool HAS_FAST_MODEM = true;
 #endif
 
-enum RadioModulation : uint8_t { MODULATION_LORA = 0, MODULATION_GFSK };
+enum RadioModulation : uint8_t { MODULATION_LORA = 0, MODULATION_GFSK, MODULATION_FLRC };
 
-/// Physical parameters of a non-LoRa preset
+/// Physical parameters of the FLRC / GFSK presets: SX128x at 2.4 GHz (FLRC and GFSK), SX126x sub-GHz (GFSK).
 struct FastModemParams {
     RadioModulation modulation = MODULATION_LORA;
-    uint16_t bitrateKbps = 0;  // raw on-air bit rate
-    float bwKHz = 0;           // channel width, used for channel planning
-    int8_t sensitivityDbm = 0; // SX1262 datasheet, BER 0.1 %, interpolated between its rows
-    float freqDevKHz = 0;
-    float rxBwKHz = 0; // receiver filter, DSB
+    uint16_t bitrateKbps = 0; // raw on-air bit rate
+    float bwKHz = 0;          // channel width, used for channel planning
+    uint8_t crNum = 1;        // FLRC coding rate crNum/crDen (1/1 for GFSK)
+    uint8_t crDen = 1;
+    int8_t sensitivityDbm = 0; // datasheet (SX1280: PER 1 %; SX1262: BER 0.1 %, interpolated between its rows)
+    float freqDevKHz = 0;      // sub-GHz GFSK deviation (the SX128x uses bit rate / 4, modulation index 0.5)
+    float rxBwKHz = 0;         // sub-GHz GFSK receiver filter, DSB (the SX128x picks its own from the bit rate)
 };
 
-/// GFSK time on air in microseconds: preamble, 4-byte sync word, length field, payload, 2-byte CRC
+/**
+ * GFSK time on air in microseconds: preamble, 4-byte sync word, length field, payload, 2-byte CRC. The SX126x and SX128x
+ * presets share the sync word and CRC but not the preamble (32 vs 24 bits) or the length field (8 vs 9 bits).
+ */
 inline uint32_t gfskPacketTimeUs(uint32_t pl, uint32_t bitrateKbps, uint32_t preambleBits, uint32_t lengthFieldBits)
 {
     uint32_t bits = preambleBits + 32 + lengthFieldBits + 8 * pl + 16;
     return (bits * 1000 + bitrateKbps - 1) / bitrateKbps;
+}
+
+/// Longest FLRC frame of the SX128x; packets are not split, so it bounds the packet too
+static constexpr uint8_t FLRC_MAX_FRAME_LEN = 127;
+
+/// Time on air of an FLRC frame of len bytes (SX1280 datasheet 7.3.4), in microseconds
+inline uint32_t flrcPacketTimeUs(uint32_t len, uint32_t bitrateKbps, uint8_t crNum, uint8_t crDen, uint32_t preambleBits)
+{
+    uint32_t uncoded = preambleBits + 21 + 32 + 16; // preamble, sync word header, sync word, header
+    uint32_t raw = (len + 2) * 8 + (crNum == crDen ? 0 : 6);
+    uint32_t coded = raw * crDen / crNum;
+    return (uncoded + coded) * 1000 / bitrateKbps;
 }
