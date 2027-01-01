@@ -24,6 +24,8 @@ template <class T> class SX128xInterface : public RadioLibInterface
 
 #if !MESHTASTIC_EXCLUDE_FAST_MODEM
     bool supportsModulation(RadioModulation m) override { return true; }
+
+    bool fastModemConfigLost() override;
 #endif
 
     /// Apply any radio provisioning changes
@@ -124,7 +126,10 @@ template <class T> class SX128xInterface : public RadioLibInterface
     /** Recover a chip that lost its runtime state: hardware-reset via begin() and reprogram */
     bool recoverChipStateLoss() override
     {
-        if (!reinitChip() || programModemParams() != RADIOLIB_ERR_NONE)
+        if (!reinitChip())
+            return false;
+        // In FLRC/GFSK reinitChip() programs everything, and programModemParams() would only reset the chip again
+        if (!isFastModem() && programModemParams() != RADIOLIB_ERR_NONE)
             return false;
         applyCadDetPeak(); // the reset took the CAD threshold with the rest of the chip state
         return true;

@@ -149,7 +149,8 @@ template <typename T> int16_t SX128xInterface<T>::beginModem()
 {
     // Not LoRa-compatible on air: a 4-byte sync word keeps FLRC/GFSK meshes apart from other 2.4 GHz traffic.
     // Not const: setSyncWord() takes a mutable buffer.
-    uint8_t fastSyncWord[4] = {0x2D, 0x4B, 0xD4, 0x93};
+    uint8_t fastSyncWord[sizeof(FAST_SYNC_WORD)];
+    memcpy(fastSyncWord, FAST_SYNC_WORD, sizeof(fastSyncWord));
     int16_t res;
 
     switch (fastModem.modulation) {
@@ -177,6 +178,16 @@ template <typename T> int16_t SX128xInterface<T>::beginModem()
              res);
     return res;
 }
+
+#if !MESHTASTIC_EXCLUDE_FAST_MODEM
+template <typename T> bool SX128xInterface<T>::fastModemConfigLost()
+{
+    uint8_t sync[sizeof(FAST_SYNC_WORD)] = {}; // stays zero, so reads as lost, if the chip does not answer
+    // RadioLib right-aligns a 4-byte word in the 5-byte register, so it starts at byte 3
+    (void)module.SPIreadRegisterBurst(RADIOLIB_SX128X_REG_SYNC_WORD_1_BYTE_3, sizeof(sync), sync);
+    return memcmp(sync, FAST_SYNC_WORD, sizeof(sync)) != 0;
+}
+#endif
 
 template <typename T> int16_t SX128xInterface<T>::programModemParams()
 {

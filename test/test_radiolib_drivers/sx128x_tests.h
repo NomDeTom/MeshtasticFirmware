@@ -4,6 +4,8 @@
 
 #include "RecordingHal.h"
 #include "TestUtil.h"
+#include "lr20x0_interface_tests.h" // RecordingLockingHal
+#include "mesh/SX1280Interface.h"
 
 // SX128x sets its SPI framing in begin() (modSetup()), not its constructor, and begin() cannot run
 // without a chip. This is the same framing, as of RadioLib 7.8.0, minus the status parser: it is
@@ -118,6 +120,55 @@ static void test_sx128x_status_error_in_first_byte_fails_begin()
     TEST_ASSERT_EQUAL_INT16(RADIOLIB_ERR_SPI_CMD_INVALID, sx128xBegin(radio));
 }
 
+class TestSx1280Interface : public SX1280Interface
+{
+  public:
+    explicit TestSx1280Interface(RecordingLockingHal *hal) : SX1280Interface(hal, 1, RADIOLIB_NC, RADIOLIB_NC, RADIOLIB_NC)
+    {
+        sx128xFraming(module);
+    }
+    using SX128xInterface<SX1280>::fastModemConfigLost;
+    int16_t setSyncWord(uint8_t *word, size_t len) { return lora.setSyncWord(word, len); }
+};
+
+// Never destroyed, for the reasons given at lr20x0Interface().
+static TestSx1280Interface &sx1280Interface(RecordingHal &hal)
+{
+    static RecordingLockingHal lockingHal(hal);
+    static TestSx1280Interface *iface = [] {
+        config.lora.region = meshtastic_Config_LoRaConfig_RegionCode_US;
+        initRegion();
+        return new TestSx1280Interface(&lockingHal);
+    }();
+    return *iface;
+}
+
+// The check must read where RadioLib wrote the word, and tell it from any other content or a dead data line.
+static void test_sx128x_fastModemConfigLost_reads_the_sync_word_back()
+{
+    const struct {
+        std::vector<uint8_t> sync;
+        bool lost;
+    } cases[] = {{{0x2D, 0x4B, 0xD4, 0x93}, false},
+                 {{0x2D, 0x4B, 0xD4, 0x92}, true},
+                 {{0x00, 0x00, 0x00, 0x00}, true},
+                 {{0xFF, 0xFF, 0xFF, 0xFF}, true}};
+    for (const auto &c : cases) {
+        RecordingHal &hal = freshHal();
+        auto &iface = sx1280Interface(hal);
+        hal.reply({RADIOLIB_SX128X_CMD_GET_PACKET_TYPE}, RADIOLIB_SX128X_PACKET_TYPE_FLRC);
+        uint8_t word[] = {0x2D, 0x4B, 0xD4, 0x93};
+        TEST_ASSERT_EQUAL_INT16(RADIOLIB_ERR_NONE, iface.setSyncWord(word, sizeof(word)));
+        const auto *write = hal.first({RADIOLIB_SX128X_CMD_WRITE_REGISTER});
+        TEST_ASSERT_NOT_NULL(write);
+
+        std::vector<uint8_t> answer = {0x04, 0x04, 0x04, 0x04}; // opcode, address, status
+        answer.insert(answer.end(), c.sync.begin(), c.sync.end());
+        hal.reply({RADIOLIB_SX128X_CMD_READ_REGISTER, (*write)[1], (*write)[2]}, 0x04, answer);
+        TEST_ASSERT_EQUAL(c.lost, iface.fastModemConfigLost());
+    }
+}
+
 // Grows here - each needs replies scripted per opcode:
 //   readData() / getPacketLength(): a chip-reported length longer than the caller's buffer
 //   getRSSI() / getSNR() / getPacketStatus(): decoding of known reply bytes
@@ -126,6 +177,7 @@ static void test_sx128x_status_error_in_first_byte_fails_begin()
 static void runSx128xTests()
 {
     RUN_TEST(test_sx128x_setFrequency_sends_rf_frequency);
+    RUN_TEST(test_sx128x_fastModemConfigLost_reads_the_sync_word_back);
     RUN_TEST(test_sx128x_lora_modulation_setters_send_modulation_params);
     RUN_TEST(test_sx128x_coding_rate_long_interleaves_except_4_7);
     RUN_TEST(test_sx128x_packet_setters_send_packet_params);
