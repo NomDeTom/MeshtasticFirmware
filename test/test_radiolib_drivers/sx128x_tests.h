@@ -165,7 +165,9 @@ static void test_sx128x_fastModemConfigLost_reads_the_sync_word_back()
         std::vector<uint8_t> answer = {0x04, 0x04, 0x04, 0x04}; // opcode, address, status
         answer.insert(answer.end(), c.sync.begin(), c.sync.end());
         hal.reply({RADIOLIB_SX128X_CMD_READ_REGISTER, (*write)[1], (*write)[2]}, 0x04, answer);
+        hal.transactions.clear();
         TEST_ASSERT_EQUAL(c.lost, iface.fastModemConfigLost());
+        TEST_ASSERT_EQUAL_UINT32(c.lost ? 2 : 1, hal.transactions.size()); // a bad read is repeated before it counts
     }
 }
 

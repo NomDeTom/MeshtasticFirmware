@@ -182,10 +182,15 @@ template <typename T> int16_t SX128xInterface<T>::beginModem()
 #if !MESHTASTIC_EXCLUDE_FAST_MODEM
 template <typename T> bool SX128xInterface<T>::fastModemConfigLost()
 {
-    uint8_t sync[sizeof(FAST_SYNC_WORD)] = {}; // stays zero, so reads as lost, if the chip does not answer
-    // RadioLib right-aligns a 4-byte word in the 5-byte register, so it starts at byte 3
-    (void)module.SPIreadRegisterBurst(RADIOLIB_SX128X_REG_SYNC_WORD_1_BYTE_3, sizeof(sync), sync);
-    return memcmp(sync, FAST_SYNC_WORD, sizeof(sync)) != 0;
+    // Twice before it counts: one bad transfer must not reset a healthy radio
+    for (int i = 0; i < 2; i++) {
+        uint8_t sync[sizeof(FAST_SYNC_WORD)] = {}; // stays zero, so reads as lost, if the chip does not answer
+        // RadioLib right-aligns a 4-byte word in the 5-byte register, so it starts at byte 3
+        (void)module.SPIreadRegisterBurst(RADIOLIB_SX128X_REG_SYNC_WORD_1_BYTE_3, sizeof(sync), sync);
+        if (memcmp(sync, FAST_SYNC_WORD, sizeof(sync)) == 0)
+            return false;
+    }
+    return true;
 }
 #endif
 
@@ -430,17 +435,20 @@ template <typename T> void SX128xInterface<T>::startReceive()
     if (isFastModem())
         irqFlags |= (1UL << RADIOLIB_IRQ_SYNC_WORD_VALID); // what isActivelyReceiving() looks for in these modes
 
+    auto tryStartRx = [&]() -> int16_t {
+        // A transmit leaves its own length as the FLRC/GFSK max-length filter, and setCRC() leaves 255; restore the real one
+        const int16_t lenErr = isFastModem() ? lora.variablePacketLengthMode(chipMaxFrameLen()) : RADIOLIB_ERR_NONE;
+        return lenErr == RADIOLIB_ERR_NONE ? lora.startReceive(RADIOLIB_SX128X_RX_TIMEOUT_INF, irqFlags) : lenErr;
+    };
+
     int16_t err = trySetStandby();
-    // A transmit leaves its own length as the FLRC/GFSK max-length filter; restore the real maximum
-    if (err == RADIOLIB_ERR_NONE && isFastModem())
-        err = lora.variablePacketLengthMode(chipMaxFrameLen());
     if (err == RADIOLIB_ERR_NONE)
-        err = lora.startReceive(RADIOLIB_SX128X_RX_TIMEOUT_INF, irqFlags);
+        err = tryStartRx();
 
     if (err != RADIOLIB_ERR_NONE) {
         LOG_ERROR("SX128X startReceive %s%d", radioLibErr, err);
         if (maybeRecoverChipStateLoss())
-            err = lora.startReceive(RADIOLIB_SX128X_RX_TIMEOUT_INF, irqFlags);
+            err = tryStartRx();
     }
 
     if (err != RADIOLIB_ERR_NONE) {
