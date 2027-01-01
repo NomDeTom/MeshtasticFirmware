@@ -163,6 +163,8 @@ template <typename T> int16_t SX128xInterface<T>::beginModem()
     case MODULATION_GFSK:
         // deviation = bitrate / 4 gives modulation index 0.5 (MSK-like, narrowest spectrum for the bitrate)
         res = lora.beginGFSK(getFreq(), fastModem.bitrateKbps, fastModem.bitrateKbps / 4.0f, power, GFSK_PREAMBLE_BITS);
+        if (res == RADIOLIB_ERR_NONE) // beginGFSK() leaves whitening off: a broadcast address is 32 ones in a row
+            res = lora.setEncoding(RADIOLIB_ENCODING_WHITENING);
         break;
     default:
         activeModulation = MODULATION_LORA;
