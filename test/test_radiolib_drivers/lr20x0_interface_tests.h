@@ -200,7 +200,9 @@ static void test_lr20x0_isChannelActive_reports_a_detected_preamble_busy()
     TEST_ASSERT_TRUE_MESSAGE(iface.isChannelActive(), "CAD detected a preamble, interface reported the channel free");
 }
 
+#if MESHTASTIC_MAX_RADIOS > 1
 // The chip answers over SPI, but its IRQ pin is not connected. The scan must end, and its verdict still counts.
+// Builds with one radio use RadioLib's own scan, which waits for the interrupt without a limit.
 static void test_lr20x0_scanEndsWithoutAnInterrupt()
 {
     RecordingHal &hal = freshHal();
@@ -210,7 +212,6 @@ static void test_lr20x0_scanEndsWithoutAnInterrupt()
     TEST_ASSERT_TRUE(iface.isChannelActive());
 }
 
-#if MESHTASTIC_MAX_RADIOS > 1
 // A chip that no longer answers standby asserts on radio 0. Radio 1 is only given up, as the node can go on without it.
 static void test_lr20x0_radio1WithoutStandbyIsOffline()
 {
@@ -1438,8 +1439,8 @@ static void runLr20x0InterfaceTests()
     RUN_TEST(test_lr20x0_isChannelActive_starts_a_cad_the_chip_accepts);
     RUN_TEST(test_lr20x0_isChannelActive_reports_a_detected_preamble_busy);
     RUN_TEST(test_lr20x0_isChannelActive_reports_cad_done_free);
-    RUN_TEST(test_lr20x0_scanEndsWithoutAnInterrupt);
 #if MESHTASTIC_MAX_RADIOS > 1
+    RUN_TEST(test_lr20x0_scanEndsWithoutAnInterrupt);
     RUN_TEST(test_lr20x0_radio1WithoutStandbyIsOffline);
 #endif
     RUN_TEST(test_lr20x0_launchTransmit_reports_a_refused_settx);

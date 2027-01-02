@@ -93,7 +93,11 @@ class RadioInterface
 
   protected:
     bool disabled = false;
+#if MESHTASTIC_MAX_RADIOS > 1
     uint8_t radioIndex = 0; // which of the node's radios this is; 0 carries the lead path
+#else
+    static constexpr uint8_t radioIndex = 0;
+#endif
 
     float bw = 125;
     uint8_t sf = 9;
@@ -168,12 +172,15 @@ class RadioInterface
     /// The radio constructed last and not yet destroyed: the one initLoRa() kept, or null.
     static RadioInterface *active;
 
-    /// Which of the node's radios this is. Set on every radio before any of them runs init().
-    virtual void setRadioIndex(uint8_t index) { radioIndex = index; }
+    /// Which of the node's radios this is
     uint8_t getRadioIndex() const { return radioIndex; }
+#if MESHTASTIC_MAX_RADIOS > 1
+    /// Set on every radio before any of them runs init().
+    virtual void setRadioIndex(uint8_t index) { radioIndex = index; }
 
     /// Paths it can hear at once, all on one frequency and bandwidth.
     virtual uint8_t receiveDetectors() const { return 1; }
+#endif
 
     /// True if this radio's driver drives pin (CS, IRQ, reset, busy, RF switch).
     virtual bool usesPin(uint32_t pin) const { return false; }
@@ -211,7 +218,7 @@ class RadioInterface
     virtual bool sleep() { return true; }
 
     /// It could not go back to its home path. True if it will keep trying by itself; otherwise it is turned off.
-    virtual bool retriesListening() { return false; }
+    MULTI_RADIO_VIRTUAL bool retriesListening() { return false; }
 
     /// Disable this interface (while disabled, no packets can be sent or received)
     void disable()
@@ -273,7 +280,7 @@ class RadioInterface
     bool refreshAppliedPath();
 
     /** The delay to use for retransmitting dropped packets */
-    [[nodiscard]] virtual uint32_t getRetransmissionMsec(const meshtastic_MeshPacket *p);
+    [[nodiscard]] MULTI_RADIO_VIRTUAL uint32_t getRetransmissionMsec(const meshtastic_MeshPacket *p);
 
     /** The delay to use when we want to send something. A null packet keeps the member slotTimeMsec. */
     [[nodiscard]] uint32_t getTxDelayMsec(const meshtastic_MeshPacket *p = nullptr);
@@ -440,6 +447,12 @@ class RadioInterface
     uint32_t savedChannelNum;
 
     void applyPathSnapshot(const RadioPath &path, const PathRef &pathRef);
+#if MESHTASTIC_EXCLUDE_RADIO_PATHS
+    static constexpr bool hasPendingPathOverride() { return false; }
+    const RadioPath &pendingPathOverride() const { return resolvedPath; }
+    static PathRef pendingPathRefOverride() { return PathRef{}; }
+    static void setPendingPathOverride(const RadioPath &, const PathRef &) {}
+#else
     bool hasPendingPathOverride() const { return pathOverridePending; }
     const RadioPath &pendingPathOverride() const { return pendingPath; }
     const PathRef &pendingPathRefOverride() const { return pendingPathRef; }
@@ -449,6 +462,7 @@ class RadioInterface
         pendingPathRef = ref;
         pathOverridePending = true;
     }
+#endif
 
     /***
      * given a packet set sendingPacket and decode the protobufs into radiobuf.  Returns # of bytes to send (including the
@@ -484,9 +498,11 @@ class RadioInterface
     virtual int16_t getCurrentRSSI() { return 0; }
 
   private:
+#if !MESHTASTIC_EXCLUDE_RADIO_PATHS
     RadioPath pendingPath;
     PathRef pendingPathRef;
     bool pathOverridePending = false;
+#endif
 
     /**
      * Convert our modemConfig enum into wf, sf, etc...

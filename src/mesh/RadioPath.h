@@ -55,6 +55,12 @@
 #define MESHTASTIC_MAX_RADIOS 1
 #endif
 #endif
+// For what only MultiRadioInterface overrides or asks of each radio: one radio pays no vtable slot for it
+#if MESHTASTIC_MAX_RADIOS > 1
+#define MULTI_RADIO_VIRTUAL virtual
+#else
+#define MULTI_RADIO_VIRTUAL
+#endif
 static_assert(MESHTASTIC_MAX_RADIOS >= 1 && MESHTASTIC_MAX_RADIOS <= 2, "interrupts are wired for two radios");
 #if MESHTASTIC_MAX_RADIOS > 1 && MESHTASTIC_EXCLUDE_RADIO_PATHS
 #error "Two radios need radio paths to tell their traffic apart"

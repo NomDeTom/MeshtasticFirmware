@@ -20,7 +20,9 @@ class LR2021Interface : public LR20x0Interface<LR2021Patched>
     bool recoveryArmedReceive() const override;
     PathRef appliedPathForDetector(uint8_t detector) const override;
     bool readRxDetector(uint8_t &detector) const override;
+#if MESHTASTIC_MAX_RADIOS > 1
     uint8_t receiveDetectors() const override { return LR2021_MAX_DETECTORS; }
+#endif
     uint8_t armedReceivePaths(RadioPath *out, uint8_t maxCount) const override;
 #ifdef PIO_UNIT_TESTING
     uint8_t appliedDetectorCountForTest() const { return appliedCount; }

@@ -183,8 +183,8 @@ bool ReliableRouter::shouldFilterReceived(const meshtastic_MeshPacket *p, const 
     */
     if (isLoraTransport(p->transport_mechanism)) {
         const PathRef heardPath = radioPathOfPacket(p);
-        const RxContext rx = radioPathService.rxContextFor(p);
-        const uint32_t capturedAirtime = rxContextIsValid(rx) ? rx.airtimeMs : 0;
+        const RxContext heard = radioPathService.rxContextFor(p);
+        const uint32_t capturedAirtime = rxContextIsValid(heard) ? heard.airtimeMs : 0;
         for (auto i = pending.begin(); i != pending.end(); i++) {
             const PathRef pendingPath = radioPathOfPacket(i->second.packet);
             if (heardPath.valid() && pendingPath.valid() && heardPath != pendingPath)
@@ -273,11 +273,15 @@ void ReliableRouter::sniffReceived(const meshtastic_MeshPacket *p, const meshtas
             !(isFromUs(p) && p->transport_mechanism != meshtastic_MeshPacket_TransportMechanism_TRANSPORT_INTERNAL &&
               !isLoraTransport(p->transport_mechanism))) {
             const PacketId pendingId = ackId ? ackId : nakId;
+#if MESHTASTIC_EXCLUDE_RADIO_PATHS
+            constexpr PendingPacket *pending = nullptr; // it is only looked up for its path
+#else
             PendingPacket *pending = findPendingPacket(p->to, pendingId);
-            const PathRef arrival = pending ? radioPathOfPacket(p) : PathRef{};
+#endif
+            const PathRef ackPath = pending ? radioPathOfPacket(p) : PathRef{};
             const PathRef attempt = pending ? radioPathOfPacket(pending->packet) : PathRef{};
             const bool unknownPhysical = radioPathService.hasUnknownRxCapture(p);
-            const bool pathOk = !unknownPhysical && (!arrival.valid() || !attempt.valid() || arrival == attempt);
+            const bool pathOk = !unknownPhysical && (!ackPath.valid() || !attempt.valid() || ackPath == attempt);
             if (!pathOk) {
                 LOG_DEBUG("Ignore %s for 0x%08x received on another path", ackId ? "ACK" : "NAK", pendingId);
             } else {

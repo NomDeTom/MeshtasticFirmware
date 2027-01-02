@@ -59,6 +59,7 @@ void LockingArduinoHal::spiTransfer(uint8_t *out, size_t len, uint8_t *in)
 }
 #endif
 
+#if MESHTASTIC_MAX_RADIOS > 1
 /// An untimed wait for one radio's BUSY. Per pin and task: the other radio's readout task runs commands in the middle of it.
 struct BusyWait {
     uint32_t pin = RADIOLIB_NC;
@@ -121,6 +122,7 @@ void LockingArduinoHal::noteTimedWait()
         if (wait.high && wait.task == currentTask())
             wait.high = false;
 }
+#endif
 
 RadioLibInterface::RadioLibInterface(LockingArduinoHal *hal, RADIOLIB_PIN_TYPE cs, RADIOLIB_PIN_TYPE irq, RADIOLIB_PIN_TYPE rst,
                                      RADIOLIB_PIN_TYPE busy, PhysicalLayer *_iface)
@@ -128,10 +130,10 @@ RadioLibInterface::RadioLibInterface(LockingArduinoHal *hal, RADIOLIB_PIN_TYPE c
 {
 #if MESHTASTIC_MAX_RADIOS > 1
     (buildingRadio1 ? secondInstance : instance) = this;
+    LockingArduinoHal::watchBusyPin(busy);
 #else
     instance = this;
 #endif
-    LockingArduinoHal::watchBusyPin(busy);
 
 #if RADIO_SPI_BULK && !ARCH_PORTDUINO
     LOG_INFO("RADIO_SPI_BULK: one SPI transfer per radio command");
@@ -1749,8 +1751,10 @@ bool RadioLibInterface::restorePendingPath()
 
 void RadioLibInterface::rearmReceive()
 {
+#if !MESHTASTIC_EXCLUDE_RADIO_PATHS
     if (disabled)
         return; // a listen path that could not be restored put the radio to sleep
+#endif
     if (rxOffline) {
         rxRestartPending = false;
         cadHandedToRx = false;
@@ -1935,8 +1939,10 @@ void RadioLibInterface::periodicRadioMaintenance()
 
 bool RadioLibInterface::maybeRecoverChipStateLoss()
 {
+#if MESHTASTIC_MAX_RADIOS > 1
     if (chipRecoveryActive)
         return false;
+#endif
     // One attempt per window: the transient resets this recovers from need a single re-init, and a
     // chip that stays dead must not stall the TX/RX paths with a begin() attempt on every call
     if (lastChipRecoveryMs && Throttle::isWithinTimespanMs(lastChipRecoveryMs, 30 * 1000UL)) {
@@ -1968,11 +1974,11 @@ bool RadioLibInterface::maybeRecoverChipStateLoss()
     const PathRef home = setupLost ? radioPathService.homePath(radioIndex) : PathRef{};
     if (home.valid())
         radioPathService.noteReceivePlacedPaths(&home, 1, radioIndex); // first, as an LR2021 reports its whole set over this
-#endif
     chipRecoveryActive = true;
+#endif
     bool recovered = recoverChipStateLoss();
-    chipRecoveryActive = false;
 #if MESHTASTIC_MAX_RADIOS > 1
+    chipRecoveryActive = false;
     if (setupLost && !recovered)
         loseSetup();
     setupLost = setupLost && !recovered;
@@ -2246,6 +2252,7 @@ bool RadioLibInterface::checkTxDoneIrqFlag()
     return true;
 }
 
+#if MESHTASTIC_MAX_RADIOS > 1
 uint32_t RadioLibInterface::scanLimitMsec() const
 {
     return 50 + (uint32_t)(40.0f * (float)(1UL << sf) / bw); // no scan is longer than 16 symbols
@@ -2280,6 +2287,7 @@ int16_t RadioLibInterface::scanChannelBounded(const ChannelScanConfig_t &cfg)
     }
     return result;
 }
+#endif
 
 void RadioLibInterface::standbyFailed()
 {

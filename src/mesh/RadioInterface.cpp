@@ -1069,8 +1069,12 @@ float getEffectiveDutyCycle(const RegionInfo *region)
 
 float getEffectiveDutyCycle()
 {
+#if MESHTASTIC_EXCLUDE_RADIO_PATHS
+    return getEffectiveDutyCycle(myRegion);
+#else
     // Conservative shared window: the strictest limit across the committed region and every active path.
     return std::min(getEffectiveDutyCycle(myRegion), radioPathService.activeDutyCycleLimit());
+#endif
 }
 
 float getEffectiveDutyCycle(const RadioPath *path)
@@ -2007,20 +2011,13 @@ bool RadioInterface::applyModemConfig()
             preambleLengthDefault; // 8 is default, but we use longer to increase the amount of sleep time when receiving
     }
 
-    // What the drivers read, for the one path there is
+    // Only what the drivers read, for the one path there is
     resolvedPath.region = newRegion->code;
-    resolvedPath.preset = loraConfig.modem_preset;
-    resolvedPath.usePreset = loraConfig.use_preset;
-    resolvedPath.frequencyMHz = getFreq();
-    resolvedPath.frequencyOffsetMHz = loraConfig.frequency_offset;
     resolvedPath.bandwidthKHz = bw;
     resolvedPath.spreadFactor = sf;
-    resolvedPath.codingRate = cr;
-    resolvedPath.power = power;
+    resolvedPath.power = power; // cppcheck-suppress AssignmentAddressToInteger
     resolvedPath.rxGain = loraConfig.sx126x_rx_boosted_gain;
     resolvedPath.fem = (uint8_t)loraConfig.fem_lna_mode;
-    resolvedPath.preambleLength = preambleLength;
-    resolvedPath.slot = loraConfig.override_frequency ? RADIO_PATH_SLOT_OVERRIDE : channel_num;
     resolvedPath.flags = RADIO_PATH_FLAG_EXPLICIT_HEADER | RADIO_PATH_FLAG_CRC;
     if (radioPathLdroEnabled(sf, bw))
         resolvedPath.flags |= RADIO_PATH_FLAG_LDRO;
@@ -2201,6 +2198,9 @@ void RadioInterface::deliverToReceiver(meshtastic_MeshPacket *p, const RxContext
 {
     if (router) {
         p->transport_mechanism = loraTransportFor(radioIndex);
+#if MESHTASTIC_EXCLUDE_RADIO_PATHS
+        (void)rx;
+#else
         if (rxContextIsValid(rx)) {
             if (!radioPathService.bindRxContext(p, rx)) {
                 LOG_WARN("Drop RX 0x%08x: stale path", p->id);
@@ -2212,6 +2212,7 @@ void RadioInterface::deliverToReceiver(meshtastic_MeshPacket *p, const RxContext
             packetPool.release(p);
             return;
         }
+#endif
         router->enqueueReceivedMessage(p);
     }
 }

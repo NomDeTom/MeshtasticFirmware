@@ -77,6 +77,7 @@ class LockingArduinoHal : public ArduinoHal
 
 #endif
 
+#if MESHTASTIC_MAX_RADIOS > 1
     /**
      * After SetTx and after a calibration, RadioLib waits for BUSY to drop with no time limit, so a chip that dies with BUSY
      * high would stop the node. Here such a wait ends after BUSY_WAIT_LIMIT_MS: BUSY reads low once, and the next command
@@ -98,6 +99,7 @@ class LockingArduinoHal : public ArduinoHal
   protected:
     static uint32_t limitBusyWait(uint32_t pin, uint32_t level);
     static void noteTimedWait();
+#endif
 };
 
 // TCXO_OPTIONAL (variant define) or Lora.TCXO_OPTIONAL (Portduino YAML): probe for a TCXO and
@@ -222,11 +224,21 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
         return radio0Pin;
     }
 
+#if MESHTASTIC_MAX_RADIOS > 1
     /** RadioLib's scanChannel(), which waits for the IRQ pin for ever. Here a pin that stays quiet is read over SPI instead. */
     int16_t scanChannelBounded(const ChannelScanConfig_t &cfg);
     /** Wait for the scan just started to raise the IRQ pin; false if it has not within several times a scan's length */
     bool waitForScanIrq();
     uint32_t scanLimitMsec() const;
+#else
+    int16_t scanChannelBounded(const ChannelScanConfig_t &cfg) { return iface->scanChannel(cfg); }
+    bool waitForScanIrq()
+    {
+        while (!module.hal->digitalRead(module.getIrq()))
+            module.hal->yield();
+        return true;
+    }
+#endif
 
     /** From a driver's setStandby(). Without radio 0 there is no node, but radio 1 is left to periodicRadioMaintenance(). */
     void standbyFailed();
@@ -459,12 +471,18 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
     virtual bool recoverChipStateLoss() { return false; }
 
     /** Whether the last chip recovery already armed receive with the restored listen set. */
+#if MESHTASTIC_EXCLUDE_RADIO_PATHS || MESHTASTIC_EXCLUDE_RADIO_PATHS_LISTEN_SETS
+    static constexpr bool recoveryArmedReceive() { return false; }
+#else
     virtual bool recoveryArmedReceive() const { return false; }
+#endif
 
     /** Throttled recoverChipStateLoss(), so a dead chip can't stall the RX/TX hot paths with repeated begin(). */
     bool maybeRecoverChipStateLoss();
 
+#if MESHTASTIC_MAX_RADIOS > 1
     bool chipRecoveryActive = false;
+#endif
     uint32_t lastChipRecoveryMs = 0;
 
     /// Consecutive recovery attempts that never got RX armed again, before rebooting to re-run init()

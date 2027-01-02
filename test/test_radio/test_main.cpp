@@ -379,7 +379,8 @@ static void test_applyModemConfig_programmingLeavesCommittedConfigAlone()
 #endif
 
 /** The path the drivers read holds every committed setting, whichever way this build fills it in: compare it with the
- *  resolver's. A field left at its default (RX boosted gain, say) would switch a user's setting off without a word. */
+ *  resolver's. A field left at its default (RX boosted gain, say) would switch a user's setting off without a word.
+ *  Without radio paths it holds only the settings a driver reads from it, so the rest are compared with paths only. */
 static void test_applyModemConfig_resolvedPathHoldsEverySetting()
 {
     PrimaryNamed named("Home");
@@ -407,17 +408,19 @@ static void test_applyModemConfig_resolvedPathHoldsEverySetting()
         TEST_ASSERT_EQUAL_UINT8_MESSAGE(want.path.fem, got.fem, "front end LNA mode");
         TEST_ASSERT_EQUAL_INT8(want.path.power, got.power);
         TEST_ASSERT_EQUAL_INT(want.path.region, got.region);
+        TEST_ASSERT_FLOAT_WITHIN(0.0005f, want.path.bandwidthKHz, got.bandwidthKHz);
+        TEST_ASSERT_EQUAL_UINT8(want.path.spreadFactor, got.spreadFactor);
+        TEST_ASSERT_EQUAL_HEX16(want.path.syncWord, got.syncWord);
+        TEST_ASSERT_EQUAL_HEX16(want.path.flags, got.flags);
+#if !MESHTASTIC_EXCLUDE_RADIO_PATHS
         TEST_ASSERT_EQUAL_INT(want.path.usePreset, got.usePreset);
         TEST_ASSERT_EQUAL_INT(want.path.preset, got.preset);
         TEST_ASSERT_FLOAT_WITHIN(0.0005f, want.path.frequencyMHz, got.frequencyMHz);
         TEST_ASSERT_FLOAT_WITHIN(0.0005f, want.path.frequencyOffsetMHz, got.frequencyOffsetMHz);
-        TEST_ASSERT_FLOAT_WITHIN(0.0005f, want.path.bandwidthKHz, got.bandwidthKHz);
-        TEST_ASSERT_EQUAL_UINT8(want.path.spreadFactor, got.spreadFactor);
         TEST_ASSERT_EQUAL_UINT8(want.path.codingRate, got.codingRate);
         TEST_ASSERT_EQUAL_UINT16(want.path.preambleLength, got.preambleLength);
-        TEST_ASSERT_EQUAL_HEX16(want.path.syncWord, got.syncWord);
-        TEST_ASSERT_EQUAL_HEX16(want.path.flags, got.flags);
         TEST_ASSERT_EQUAL_UINT32(want.path.slot, got.slot);
+#endif
     }
 }
 
