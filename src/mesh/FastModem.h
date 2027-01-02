@@ -40,11 +40,15 @@ inline uint32_t gfskPacketTimeUs(uint32_t pl, uint32_t bitrateKbps, uint32_t pre
 /// Longest FLRC frame of the SX128x, header included. Nothing splits or refuses a longer packet, here or in RadioLib
 static constexpr uint8_t FLRC_MAX_FRAME_LEN = 127;
 
+/// FLRC CRC length. RadioLib's SX128x setCRC(2) gives this one: the chip's code 0x20 is 2 bytes in GFSK but 3 in FLRC
+/// (SX1280 datasheet, table 14-39)
+static constexpr uint8_t FLRC_CRC_BYTES = 3;
+
 /// Time on air of an FLRC frame of len bytes (SX1280 datasheet 7.3.4), in microseconds
 inline uint32_t flrcPacketTimeUs(uint32_t len, uint32_t bitrateKbps, uint8_t crNum, uint8_t crDen, uint32_t preambleBits)
 {
     uint32_t uncoded = preambleBits + 21 + 32 + 16; // preamble, sync word header, sync word, header
-    uint32_t raw = (len + 2) * 8 + (crNum == crDen ? 0 : 6);
+    uint32_t raw = (len + FLRC_CRC_BYTES) * 8 + (crNum == crDen ? 0 : 6);
     uint32_t coded = raw * crDen / crNum;
     return (uncoded + coded) * 1000 / bitrateKbps;
 }
