@@ -179,6 +179,9 @@ static void assertSx128xFastFrame(const RecordingHal &hal, Sx12xxModel &chip, bo
                          RADIOLIB_SX128X_GFSK_FLRC_SYNC_WORD_1, RADIOLIB_SX128X_GFSK_FLRC_PACKET_VARIABLE,
                          uint8_t(flrc ? 127 : 255), RADIOLIB_SX128X_GFSK_FLRC_CRC_2_BYTE,
                          uint8_t(flrc ? RADIOLIB_SX128X_GFSK_BLE_WHITENING_OFF : RADIOLIB_SX128X_GFSK_BLE_WHITENING_ON)});
+    // Flags on: RX done, sync word, header, header error, CRC error, timeout, and not the preamble, which noise sets off.
+    // On the interrupt pin: RX done.
+    assertLastSent(hal, {RADIOLIB_SX128X_CMD_SET_DIO_IRQ_PARAMS, 0x40, 0x76, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00});
 }
 
 static void test_sx128x_interface_sets_the_chip_up_for_each_fast_preset()
