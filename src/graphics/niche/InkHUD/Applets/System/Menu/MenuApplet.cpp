@@ -336,7 +336,7 @@ int32_t InkHUD::MenuApplet::runOnce()
 }
 
 // Storage for the dynamically-built region preset list - populated in showPage(NODE_CONFIG_PRESET)
-static constexpr uint8_t MAX_REGION_PRESETS = 16;
+static constexpr uint8_t MAX_REGION_PRESETS = 20;
 static meshtastic_Config_LoRaConfig_ModemPreset regionPresets[MAX_REGION_PRESETS];
 static uint8_t regionPresetCount = 0;
 

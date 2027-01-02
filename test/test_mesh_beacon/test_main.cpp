@@ -1413,6 +1413,10 @@ class ReentrantRadioInterface : public RadioInterface
     int8_t txPowerOnReconfigure = 0;
     uint32_t bandwidthOnReconfigure = 0;
     bool gfsk = false;
+    bool subGhz = true, highBand = false;
+
+    bool supportsSubGhz() override { return subGhz; }
+    bool wideLora() override { return highBand; }
 
     bool supportsModulation(RadioModulation m) override { return m == MODULATION_LORA || (gfsk && m == MODULATION_GFSK); }
 
@@ -2183,6 +2187,20 @@ static void test_txHook_rewritesChannelHashForTarget(void)
     RadioTxHooks::packetReleased(&radio, &pkt);
 }
 
+/** GFSK exists in both bands with different settings, so the chip needs the band as well as the modulation. */
+static void test_gfskPreset_needsTheRegionsBand()
+{
+    ReentrantRadioInterface radio;
+    radio.gfsk = true;
+    const auto preset = meshtastic_Config_LoRaConfig_ModemPreset_GFSK_FAST;
+    TEST_ASSERT_TRUE(radio.canRunPreset(meshtastic_Config_LoRaConfig_RegionCode_EU_868, preset));
+    TEST_ASSERT_FALSE(radio.canRunPreset(meshtastic_Config_LoRaConfig_RegionCode_LORA_24, preset)); // SX126x
+    radio.subGhz = false;
+    radio.highBand = true;
+    TEST_ASSERT_FALSE(radio.canRunPreset(meshtastic_Config_LoRaConfig_RegionCode_EU_868, preset)); // SX128x
+    TEST_ASSERT_TRUE(radio.canRunPreset(meshtastic_Config_LoRaConfig_RegionCode_LORA_24, preset));
+}
+
 /** A GFSK target is dropped on a chip without GFSK, which would otherwise send it on the region's default preset. */
 static void test_txHook_presetTheChipLacks_isDrop(void)
 {
@@ -2547,6 +2565,7 @@ BEACON_TEST_ENTRY void setup()
     RUN_TEST(test_txHook_untaggedPacketAheadOfQueuedBeacon_restoresHome);
     RUN_TEST(test_txHook_rewritesChannelHashForTarget);
     RUN_TEST(test_txHook_presetTheChipLacks_isDrop);
+    RUN_TEST(test_gfskPreset_needsTheRegionsBand);
     RUN_TEST(test_txHook_staleBeacon_isDrop);
     RUN_TEST(test_txHook_evictedBeacon_isDrop);
 

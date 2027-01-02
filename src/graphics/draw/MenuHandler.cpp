@@ -567,7 +567,7 @@ void menuHandler::FrequencySlotPicker()
 }
 
 // Maximum presets any region can have + 1 for Back
-static constexpr int MAX_PRESET_OPTIONS = 16;
+static constexpr int MAX_PRESET_OPTIONS = 20;
 
 static BannerOverlayOptions buildRegionPresetBanner()
 {

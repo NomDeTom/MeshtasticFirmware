@@ -103,6 +103,7 @@ template <class T> class SX128xInterface : public RadioLibInterface
     static const uint8_t FLRC_PREAMBLE_BITS = 32;
     static const uint8_t GFSK_PREAMBLE_BITS = 24;
     RadioModulation activeModulation = MODULATION_LORA; // modem currently programmed in the chip
+    bool fastSetupDone = false;                         // the last FLRC or GFSK setup went all the way through
     /** Maximum-length filter the chip takes in the current FLRC/GFSK modem */
     uint8_t chipMaxFrameLen() const
     {

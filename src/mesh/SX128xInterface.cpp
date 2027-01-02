@@ -142,6 +142,7 @@ template <typename T> bool SX128xInterface<T>::reinitChip(bool fromInit)
 
     if (res != RADIOLIB_ERR_NONE)
         LOG_ERROR("SX128x re-init failed %s%d", radioLibErr, res);
+    fastSetupDone = isFastModem() && res == RADIOLIB_ERR_NONE;
     return res == RADIOLIB_ERR_NONE;
 }
 
@@ -151,6 +152,7 @@ template <typename T> int16_t SX128xInterface<T>::beginModem()
     // Not const: setSyncWord() takes a mutable buffer.
     uint8_t fastSyncWord[sizeof(FAST_SYNC_WORD)];
     memcpy(fastSyncWord, FAST_SYNC_WORD, sizeof(fastSyncWord));
+    fastSetupDone = false;
     int16_t res;
 
     switch (fastModem.modulation) {
@@ -184,6 +186,8 @@ template <typename T> int16_t SX128xInterface<T>::beginModem()
 #if !MESHTASTIC_EXCLUDE_FAST_MODEM
 template <typename T> bool SX128xInterface<T>::fastModemConfigLost()
 {
+    if (!fastSetupDone) // a setup that failed part-way can have written the sync word already
+        return true;
     // Twice before it counts: one bad transfer must not reset a healthy radio
     for (int i = 0; i < 2; i++) {
         uint8_t sync[sizeof(FAST_SYNC_WORD)] = {}; // stays zero, so reads as lost, if the chip does not answer
@@ -208,6 +212,7 @@ template <typename T> int16_t SX128xInterface<T>::programModemParams()
             err = lora.setCodingRate(cr, cr != 7); // lora.begin() leaves long interleaving off
         if (err != RADIOLIB_ERR_NONE)
             LOG_ERROR("SX128X beginModem %s%d", radioLibErr, err);
+        fastSetupDone = isFastModem() && err == RADIOLIB_ERR_NONE;
         return err;
     }
 
@@ -471,8 +476,12 @@ template <typename T> void SX128xInterface<T>::startReceive()
 /** Is the channel currently active? */
 template <typename T> bool SX128xInterface<T>::isChannelActive()
 {
-    if (isFastModem())
-        return isFastChannelActive();
+    if (isFastModem()) {
+        if (isFastChannelActive())
+            return true;
+        (void)trySetStandby(); // the send is set up from standby, as after a LoRa scan: listening left the chip in RX
+        return false;
+    }
 
     // check if we can detect a LoRa preamble on the current channel.
     // symNum is the encoded SET_CAD_PARAMS value (symbol count in bits 7:5), not a raw count - pass the
