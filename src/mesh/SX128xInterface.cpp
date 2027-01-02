@@ -439,8 +439,8 @@ template <typename T> void SX128xInterface<T>::startReceive()
 #endif
 
     RadioLibIrqFlags_t irqFlags = MESHTASTIC_RADIOLIB_IRQ_RX_FLAGS;
-    if (isFastModem())
-        irqFlags |= (1UL << RADIOLIB_IRQ_SYNC_WORD_VALID); // what isActivelyReceiving() looks for in these modes
+    if (isFastModem()) // the sync word is what isActivelyReceiving() looks for; noise sets off the preamble flag
+        irqFlags = RADIOLIB_IRQ_RX_DEFAULT_FLAGS | (1UL << RADIOLIB_IRQ_SYNC_WORD_VALID);
 
     auto tryStartRx = [&]() -> int16_t {
         // A transmit leaves its own length as the FLRC/GFSK max-length filter, and setCRC() leaves 255; restore the real one
