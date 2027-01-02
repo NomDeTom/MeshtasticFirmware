@@ -154,7 +154,7 @@ static void sx126xSendAfterScan(RecordingHal &hal, TestSx1262Interface &iface, m
                                      rewritten ? "sent from a buffer the chip has lost" : "staged payload written twice");
 }
 
-// The shortcut itself: without this, the tests below would pass on an interface that never stages anything.
+// The shortcut itself: on a healthy chip the payload is written once, by the scan, and the launch does not repeat it.
 static void test_sx126x_ch341_launch_uses_the_staged_payload()
 {
     RecordingHal &hal = freshHal();
