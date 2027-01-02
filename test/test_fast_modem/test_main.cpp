@@ -36,10 +36,10 @@ static void test_gfskPresets_fitTheirChannelAndFilter()
 
 static void test_flrcAirtime()
 {
-    // FLRC_TURBO, CR 1/1, longest frame: 101 uncoded + 1032 bits at 1300 kb/s
-    TEST_ASSERT_EQUAL_UINT32(871, flrcPacketTimeUs(FLRC_MAX_FRAME_LEN, 1300, 1, 1, 32));
-    // FLRC_MEDIUM, CR 1/2: 101 + (1032 + 6) * 2 bits at 650 kb/s
-    TEST_ASSERT_EQUAL_UINT32(3349, flrcPacketTimeUs(FLRC_MAX_FRAME_LEN, 650, 1, 2, 32));
+    // FLRC_TURBO, CR 1/1, longest frame: 101 uncoded + 1040 bits, a 3-byte CRC among them at 1300 kb/s
+    TEST_ASSERT_EQUAL_UINT32(877, flrcPacketTimeUs(FLRC_MAX_FRAME_LEN, 1300, 1, 1, 32));
+    // FLRC_MEDIUM, CR 1/2: 101 + (1040 + 6) * 2 bits at 650 kb/s
+    TEST_ASSERT_EQUAL_UINT32(3373, flrcPacketTimeUs(FLRC_MAX_FRAME_LEN, 650, 1, 2, 32));
 }
 
 static void test_flrcPresets_are24GHzOnly()
