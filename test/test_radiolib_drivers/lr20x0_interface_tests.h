@@ -18,6 +18,7 @@
 #include "Lr2021Model.h"
 #include "RecordingHal.h"
 #include "TestUtil.h"
+#include "UptimeClock.h"
 #include "lr2021_tests.h"
 #include "mesh/LR2021Interface.h"
 #include "mesh/MeshRadio.h"
