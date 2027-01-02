@@ -17,7 +17,7 @@ class Lr2021Model
         hal.chip = [this](const uint8_t *out, size_t len, uint8_t *in) { transfer(out, len, in); };
     }
 
-    // What a brownout leaves: no longer in FLRC.
+    // What a brownout leaves: no longer in FLRC or GFSK.
     void reset()
     {
         packetType = RADIOLIB_LR2021_PACKET_TYPE_LORA;
@@ -27,7 +27,7 @@ class Lr2021Model
 
     uint8_t packetType = RADIOLIB_LR2021_PACKET_TYPE_LORA;
     uint8_t rssiRaw = 120; // -dBm
-    bool refused = false;  // a LoRa or FLRC command arrived in the other packet type since reset()
+    bool refused = false;  // a LoRa, GFSK or FLRC command arrived in another packet type since reset()
 
   private:
     void transfer(const uint8_t *out, size_t len, uint8_t *in)
@@ -52,6 +52,8 @@ class Lr2021Model
             reply = {rssiRaw, 0};
         else if (op >= RADIOLIB_LR2021_CMD_SET_LORA_MODULATION_PARAMS && op <= RADIOLIB_LR2021_CMD_SET_LORA_HOPPING)
             lastRefused = packetType != RADIOLIB_LR2021_PACKET_TYPE_LORA;
+        else if (op >= RADIOLIB_LR2021_CMD_SET_GFSK_MODULATION_PARAMS && op <= RADIOLIB_LR2021_CMD_SET_GFSK_ADDRESS)
+            lastRefused = packetType != RADIOLIB_LR2021_PACKET_TYPE_GFSK;
         else if (op >= RADIOLIB_LR2021_CMD_SET_FLRC_MODULATION_PARAMS && op <= RADIOLIB_LR2021_CMD_SET_FLRC_SYNCWORD)
             lastRefused = packetType != RADIOLIB_LR2021_PACKET_TYPE_FLRC;
         refused |= lastRefused;

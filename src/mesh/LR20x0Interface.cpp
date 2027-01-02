@@ -261,36 +261,64 @@ template <typename T> bool LR20x0Interface<T>::init()
 
 template <typename T> int16_t LR20x0Interface<T>::beginModem(float freq, float tcxoVoltage)
 {
+    lora.gfskFrame = lora.GFSK_FRAME_OFF;
     if (!isFastModem()) {
         activeModulation = MODULATION_LORA;
         return lora.begin(freq, bw, sf, cr, syncWord, power, preambleLength, tcxoVoltage);
     }
 
     // Set even if this fails: the chip may be out of LoRa already, so the next reconfigure() must reset it
-    activeModulation = MODULATION_FLRC;
-    // These differ from RadioLib's SX128x coding rate codes, though the presets are the same on air
-    const uint8_t flrcCr = fastModem.crNum == fastModem.crDen
-                               ? RADIOLIB_LR2021_FLRC_CR_1_0
-                               : (fastModem.crNum == 3 ? RADIOLIB_LR2021_FLRC_CR_3_4 : RADIOLIB_LR2021_FLRC_CR_1_2);
-    int16_t res =
-        lora.beginFLRC(freq, fastModem.bitrateKbps, flrcCr, power, FLRC_PREAMBLE_BITS, RADIOLIB_SHAPING_0_5, tcxoVoltage);
+    activeModulation = fastModem.modulation;
+    int16_t res;
+    if (fastModem.modulation == MODULATION_GFSK) {
+        res = beginGfsk(freq, tcxoVoltage);
+    } else {
+        // These differ from RadioLib's SX128x coding rate codes, though the presets are the same on air
+        const uint8_t flrcCr = fastModem.crNum == fastModem.crDen
+                                   ? RADIOLIB_LR2021_FLRC_CR_1_0
+                                   : (fastModem.crNum == 3 ? RADIOLIB_LR2021_FLRC_CR_3_4 : RADIOLIB_LR2021_FLRC_CR_1_2);
+        res = lora.beginFLRC(freq, fastModem.bitrateKbps, flrcCr, power, FLRC_PREAMBLE_BITS, RADIOLIB_SHAPING_0_5, tcxoVoltage);
+    }
     if (res == RADIOLIB_ERR_NONE) {
         uint8_t fastSyncWord[sizeof(FAST_SYNC_WORD)]; // not const: setSyncWord() takes a mutable buffer
         memcpy(fastSyncWord, FAST_SYNC_WORD, sizeof(fastSyncWord));
         res = lora.setSyncWord(fastSyncWord, sizeof(fastSyncWord));
     }
-    LOG_INFO("LR20x0 FLRC %u kb/s, result %d", fastModem.bitrateKbps, res);
+    LOG_INFO("LR20x0 %s %u kb/s, result %d", fastModem.modulation == MODULATION_FLRC ? "FLRC" : "GFSK", fastModem.bitrateKbps,
+             res);
+    return res;
+}
+
+template <typename T> int16_t LR20x0Interface<T>::beginGfsk(float freq, float tcxoVoltage)
+{
+    // The same on air as the SX126x presets sub-GHz and the SX128x ones at 2.4 GHz
+    const bool sx128x = isLr20x0HighBand(freq);
+    int16_t res = lora.beginGFSK(freq, fastModem.bitrateKbps, fastModem.freqDevKHz, fastModem.rxBwKHz, power,
+                                 sx128x ? GFSK_PREAMBLE_BITS_2G4 : GFSK_PREAMBLE_BITS_SUB_GHZ, tcxoVoltage);
+    if (res == RADIOLIB_ERR_NONE)
+        res = lora.setDataShaping(RADIOLIB_SHAPING_0_5); // beginGFSK() leaves shaping off
+    if (res == RADIOLIB_ERR_NONE)
+        res = lora.setEncoding(RADIOLIB_ENCODING_WHITENING); // and whitening: a broadcast address is 32 ones in a row
+    if (res == RADIOLIB_ERR_NONE && sx128x) {
+        // RadioLib only has the SX126x whitening. Seed 1 is the SX1280's reset value, which nothing changes there
+        const uint8_t whitening[] = {RADIOLIB_LR2021_GFSK_WHITENING_TYPE_SX128X << 4, 0x01};
+        res = module.SPIwriteStream((uint16_t)RADIOLIB_LR2021_CMD_SET_GFSK_WHITENING_PARAMS, whitening, sizeof(whitening), true,
+                                    true);
+    }
+    lora.gfskFrame = sx128x ? lora.GFSK_FRAME_SX128X : lora.GFSK_FRAME_SX126X;
     return res;
 }
 
 #if !MESHTASTIC_EXCLUDE_FAST_MODEM
 template <typename T> bool LR20x0Interface<T>::fastModemConfigLost()
 {
-    // The FLRC sync word is write-only here, but a reset chip is not in FLRC, and then refuses the FLRC commands without
+    // The sync word is write-only here, but a reset chip is in neither FLRC nor GFSK, and then refuses their commands without
     // failing the send. Twice before it counts: one bad transfer must not reset a healthy radio
+    const uint8_t expected =
+        fastModem.modulation == MODULATION_GFSK ? RADIOLIB_LR2021_PACKET_TYPE_GFSK : RADIOLIB_LR2021_PACKET_TYPE_FLRC;
     for (int i = 0; i < 2; i++) {
         uint8_t type = RADIOLIB_LR2021_PACKET_TYPE_LORA;
-        if (readCommand(RADIOLIB_LR2021_CMD_GET_PACKET_TYPE, &type, 1) && type == RADIOLIB_LR2021_PACKET_TYPE_FLRC)
+        if (readCommand(RADIOLIB_LR2021_CMD_GET_PACKET_TYPE, &type, 1) && type == expected)
             return false;
     }
     return true;
@@ -299,7 +327,13 @@ template <typename T> bool LR20x0Interface<T>::fastModemConfigLost()
 
 template <typename T> uint32_t LR20x0Interface<T>::fastPacketTimeMsec(uint32_t pl)
 {
-    const uint32_t us = flrcPacketTimeUs(pl, fastModem.bitrateKbps, fastModem.crNum, fastModem.crDen, FLRC_PREAMBLE_BITS);
+    uint32_t us;
+    if (fastModem.modulation == MODULATION_FLRC)
+        us = flrcPacketTimeUs(pl, fastModem.bitrateKbps, fastModem.crNum, fastModem.crDen, FLRC_PREAMBLE_BITS);
+    else if (isLr20x0HighBand(getFreq()))
+        us = gfskPacketTimeUs(pl, fastModem.bitrateKbps, GFSK_PREAMBLE_BITS_2G4, 9);
+    else
+        us = gfskPacketTimeUs(pl, fastModem.bitrateKbps, GFSK_PREAMBLE_BITS_SUB_GHZ, 8);
     return max((uint32_t)1, (us + 999) / 1000);
 }
 
@@ -330,7 +364,7 @@ template <typename T> bool LR20x0Interface<T>::reconfigure()
 
     const bool leavingFast = activeModulation != MODULATION_LORA && !isFastModem();
 
-    // FLRC, or leaving it: the packet type changes, which takes the full begin sequence too
+    // FLRC or GFSK, or leaving them: the packet type changes, which takes the full begin sequence too
     if (bandHop || isFastModem() || leavingFast) {
         LOG_INFO("LR20x0 %.1f -> %.1f MHz, full begin()", lr20x0LastFreqMHz, freq);
         // fullBegin() hardware-resets the chip, so a standby failure is survivable here
@@ -695,7 +729,7 @@ template <typename T> void LR20x0Interface<T>::startReceive()
     int16_t err = trySetStandby();
 
     if (err == RADIOLIB_ERR_NONE) {
-        if (!isFastModem())                         // FLRC keeps its own, set in beginModem()
+        if (!isFastModem())                         // FLRC and GFSK keep their own, set in beginModem()
             lora.setPreambleLength(preambleLength); // Solve RX ack fail after direct message sent.  Not sure why this is needed.
 
         // We use a 16 bit preamble so this should save some power by letting radio sit in standby mostly.
@@ -904,7 +938,7 @@ template <typename T> bool LR20x0Interface<T>::isActivelyReceiving()
 {
     // The IRQ status will be cleared when we start our read operation. Check if we've started a header, but haven't yet
     // received and handled the interrupt for reading the packet/handling errors.
-    if (isFastModem()) // no header flag in FLRC; a valid sync word means a frame is arriving
+    if (isFastModem()) // no header flag outside LoRa; a valid sync word means a frame is arriving
         return receiveDetected(lora.getIrqStatus(), RADIOLIB_LR2021_IRQ_SYNCWORD_VALID, RADIOLIB_LR2021_IRQ_SYNCWORD_VALID);
     return receiveDetected(lora.getIrqStatus(), RADIOLIB_LR2021_IRQ_LORA_HEADER_VALID, RADIOLIB_LR2021_IRQ_PREAMBLE_DETECTED);
 }

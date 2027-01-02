@@ -207,7 +207,7 @@ class RadioInterface
     virtual bool supportsSubGhz() { return true; }
 
 #if !MESHTASTIC_EXCLUDE_FAST_MODEM
-    /// Whether the chip can run the FLRC/GFSK presets of this modulation (SX128x: both; SX126x: GFSK; LR2021: FLRC)
+    /// Whether the chip can run the FLRC/GFSK presets of this modulation (SX128x, LR2021: both; SX126x: GFSK)
     virtual bool supportsModulation(RadioModulation m) { return m == MODULATION_LORA; }
 
     /// Whether the chip has the modulation preset needs in region (UNSET: the running one). Always true for LoRa presets.

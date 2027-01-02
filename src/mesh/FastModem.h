@@ -15,8 +15,8 @@ enum RadioModulation : uint8_t { MODULATION_LORA = 0, MODULATION_GFSK, MODULATIO
 /// Sync word of every non-LoRa preset. No chip resets to it, so reading it back shows whether the chip kept its settings
 static constexpr uint8_t FAST_SYNC_WORD[4] = {0x2D, 0x4B, 0xD4, 0x93};
 
-/// Physical parameters of the FLRC / GFSK presets: SX128x at 2.4 GHz (FLRC and GFSK), LR2021 at
-/// 2.4 GHz (FLRC), SX126x sub-GHz (GFSK).
+/// Physical parameters of the FLRC / GFSK presets: SX128x at 2.4 GHz (FLRC and GFSK), SX126x sub-GHz (GFSK), LR2021 in
+/// both bands.
 struct FastModemParams {
     RadioModulation modulation = MODULATION_LORA;
     uint16_t bitrateKbps = 0; // raw on-air bit rate
@@ -24,8 +24,8 @@ struct FastModemParams {
     uint8_t crNum = 1;        // FLRC coding rate crNum/crDen (1/1 for GFSK)
     uint8_t crDen = 1;
     int8_t sensitivityDbm = 0; // datasheet (SX1280: PER 1 %; SX1262: BER 0.1 %, interpolated between its rows)
-    float freqDevKHz = 0;      // sub-GHz GFSK deviation (the SX128x uses bit rate / 4, modulation index 0.5)
-    float rxBwKHz = 0;         // sub-GHz GFSK receiver filter, DSB (the SX128x picks its own from the bit rate)
+    float freqDevKHz = 0;      // GFSK deviation (at 2.4 GHz always bit rate / 4, modulation index 0.5)
+    float rxBwKHz = 0;         // GFSK receiver filter, DSB (the SX128x picks its own from the bit rate)
 };
 
 /**
@@ -37,6 +37,10 @@ inline uint32_t gfskPacketTimeUs(uint32_t pl, uint32_t bitrateKbps, uint32_t pre
     uint32_t bits = preambleBits + 32 + lengthFieldBits + 8 * pl + 16;
     return (bits * 1000 + bitrateKbps - 1) / bitrateKbps;
 }
+
+/// GFSK preamble: 32 bits sub-GHz, 24 at 2.4 GHz
+static constexpr uint8_t GFSK_PREAMBLE_BITS_SUB_GHZ = 32;
+static constexpr uint8_t GFSK_PREAMBLE_BITS_2G4 = 24;
 
 /// FLRC preamble, the same on every chip. Bench (SX1280): 16 and 24 bits lost every packet at 650 kb/s CR 1/2; 32 bits worked
 /// at every rate and CR

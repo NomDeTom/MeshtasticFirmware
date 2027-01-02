@@ -99,7 +99,7 @@ template <class T> class SX128xInterface : public RadioLibInterface
     void applyCadDetPeak();
 
   private:
-    static const uint8_t GFSK_PREAMBLE_BITS = 24;
+    static const uint8_t GFSK_PREAMBLE_BITS = GFSK_PREAMBLE_BITS_2G4;
     RadioModulation activeModulation = MODULATION_LORA; // modem currently programmed in the chip
     /** Maximum-length filter the chip takes in the current FLRC/GFSK modem */
     uint8_t chipMaxFrameLen() const

@@ -8,6 +8,40 @@
 // Restarting RX after a frame is a standby and the whole RX setup again, deaf throughout, where a continuous RX is still
 // listening. We keep that RX running instead, checking the chip is still in RX first.
 
+/// RadioLib's driver with our GFSK frame, which it cannot describe: it makes the receiver wait for the whole preamble, and
+/// has no SX128x frame (9-bit length field). So its packet settings are replaced between staging and the start of RX or TX.
+template <class T> class Lr20x0Radio : public T
+{
+  public:
+    using T::T;
+
+    enum GfskFrame : uint8_t { GFSK_FRAME_OFF, GFSK_FRAME_SX126X, GFSK_FRAME_SX128X };
+    GfskFrame gfskFrame = GFSK_FRAME_OFF;
+
+    int16_t stageMode(RadioModeType_t mode, RadioModeConfig_t *cfg) override
+    {
+        const int16_t res = T::stageMode(mode, cfg);
+        if (gfskFrame == GFSK_FRAME_OFF || res != RADIOLIB_ERR_NONE)
+            return res;
+        const bool sx128x = gfskFrame == GFSK_FRAME_SX128X;
+        // In RX the length is the longest frame to accept
+        const size_t len = mode == RADIOLIB_RADIO_MODE_TX ? cfg->transmit.len : RADIOLIB_LR2021_MAX_PACKET_LENGTH;
+        const uint8_t params[] = {
+            0, sx128x ? GFSK_PREAMBLE_BITS_2G4 : GFSK_PREAMBLE_BITS_SUB_GHZ, PREAMBLE_DETECT_BITS,
+            (uint8_t)(sx128x ? RADIOLIB_LR2021_GFSK_OOK_PACKET_FORMAT_VARIABLE_9BIT
+                             : RADIOLIB_LR2021_GFSK_OOK_PACKET_FORMAT_VARIABLE_8BIT),
+            (uint8_t)(len >> 8), (uint8_t)len,
+            // The SX128x datasheet knows no inverted CRC. Low bit: whitening on
+            (uint8_t)((sx128x ? RADIOLIB_LR2021_GFSK_OOK_CRC16 : RADIOLIB_LR2021_GFSK_OOK_CRC16_INV) << 4 | 1)};
+        return this->getMod()->SPIwriteStream((uint16_t)RADIOLIB_LR2021_CMD_SET_GFSK_PACKET_PARAMS, params, sizeof(params), true,
+                                              true);
+    }
+
+  private:
+    // Semtech recommends 8 or 16 bits (SX1262 datasheet 6.2.2.1); the rest of the preamble is for the receiver to settle
+    static constexpr uint8_t PREAMBLE_DETECT_BITS = 16;
+};
+
 /**
  * \brief Adapter for LR20x0 radio family. Implements common logic for child classes.
  * \tparam T RadioLib module type for LR20x0, e.g. LR2021.
@@ -34,7 +68,7 @@ template <class T> class LR20x0Interface : public RadioLibInterface
     bool isIRQPending() override { return lora.getIrqFlags() != 0; }
 
 #if !MESHTASTIC_EXCLUDE_FAST_MODEM
-    bool supportsModulation(RadioModulation m) override { return m != MODULATION_GFSK; }
+    bool supportsModulation(RadioModulation) override { return true; }
 
     bool fastModemConfigLost() override;
 #endif
@@ -47,7 +81,7 @@ template <class T> class LR20x0Interface : public RadioLibInterface
     /**
      * Specific module instance
      */
-    T lora;
+    Lr20x0Radio<T> lora;
 
     int16_t getCurrentRSSI() override;
 
@@ -112,8 +146,9 @@ template <class T> class LR20x0Interface : public RadioLibInterface
   private:
     RadioModulation activeModulation = MODULATION_LORA; // modem last programmed in the chip
 
-    /** begin() for the configured modem: LoRa, or the FLRC preset in fastModem. Resets the chip. */
+    /** begin() for the configured modem: LoRa, or the FLRC or GFSK preset in fastModem. Resets the chip. */
     int16_t beginModem(float freq, float tcxoVoltage);
+    int16_t beginGfsk(float freq, float tcxoVoltage);
     uint32_t fastPacketTimeMsec(uint32_t pl);
 
     /** Send a command whose getter RadioLib keeps private, and read its reply; false on SPI failure */

@@ -52,7 +52,7 @@ class SX126xInterface : public RadioLibInterface
 
     // GFSK presets: the SX128x ones' sync word (2D 4B D4 93), 2-byte CRC and variable length, but a 32-bit preamble
     // (24 there) and an 8-bit length field (9 there), so the airtime formulas differ
-    static const uint8_t GFSK_PREAMBLE_BITS = 32;
+    static const uint8_t GFSK_PREAMBLE_BITS = GFSK_PREAMBLE_BITS_SUB_GHZ;
 
 #if !MESHTASTIC_EXCLUDE_FAST_MODEM
     /** lora.beginFSK() with the current GFSK preset, the same way: each chip type has its own */

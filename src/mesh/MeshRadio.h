@@ -226,7 +226,7 @@ static inline bool fastModemParams(meshtastic_Config_LoRaConfig_ModemPreset pres
     if (!HAS_FAST_MODEM)
         return false;
     if (!wideLora) {
-        // Sub-GHz (SX126x): GFSK only, every preset in one 250 kHz channel (EU_868's 869.4-869.65 MHz band), with the
+        // Sub-GHz (SX126x, LR2021): GFSK only, every preset in one 250 kHz channel (EU_868's 869.4-869.65 MHz band), with the
         // smallest receiver filter that holds Carson's bandwidth (br + 2 * deviation) plus crystal offset.
         switch (preset) {
         case PRESET(GFSK_TURBO): // modulation index 0.5: 225 kHz occupied
@@ -260,17 +260,18 @@ static inline bool fastModemParams(meshtastic_Config_LoRaConfig_ModemPreset pres
         p = {MODULATION_FLRC, 260, 300.0f, 1, 2, -106};
         break;
     case PRESET(GFSK_TURBO):
-        p = {MODULATION_GFSK, 2000, 2400.0f, 1, 1, -83};
+        p = {MODULATION_GFSK, 2000, 2400.0f, 1, 1, -83, 500.0f, 2666.0f}; // the LR2021's widest filter
         break;
-    // RadioLib fixes the GFSK receiver bandwidth per bit rate: 1000 kb/s -> 2.4 MHz, 500 -> 1.2, 250 -> 0.6
+    // RadioLib fixes the SX128x's GFSK receiver bandwidth per bit rate: 1000 kb/s -> 2.4 MHz, 500 -> 1.2, 250 -> 0.6.
+    // The last two values are the LR2021's: the smallest filter that holds bit rate + 2 * deviation
     case PRESET(GFSK_FAST):
-        p = {MODULATION_GFSK, 1000, 2400.0f, 1, 1, -87};
+        p = {MODULATION_GFSK, 1000, 2400.0f, 1, 1, -87, 250.0f, 2222.0f};
         break;
     case PRESET(GFSK_MEDIUM):
-        p = {MODULATION_GFSK, 500, 1200.0f, 1, 1, -90};
+        p = {MODULATION_GFSK, 500, 1200.0f, 1, 1, -90, 125.0f, 769.2f};
         break;
     case PRESET(GFSK_LONG):
-        p = {MODULATION_GFSK, 250, 600.0f, 1, 1, -92};
+        p = {MODULATION_GFSK, 250, 600.0f, 1, 1, -92, 62.5f, 476.2f};
         break;
     default:
         return false;
