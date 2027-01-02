@@ -221,7 +221,7 @@ template <typename T> bool LR20x0Interface<T>::init()
     LOG_INFO("Power output set to %d", power);
 
     if (res == RADIOLIB_ERR_NONE)
-        res = lora.setCRC(2);
+        res = lora.setCRC(crcBytes());
 
 #ifdef LR2021_DIO_AS_RF_SWITCH
     bool dioAsRfSwitch = true;
@@ -252,6 +252,7 @@ template <typename T> bool LR20x0Interface<T>::init()
 
     if (res == RADIOLIB_ERR_NONE) {
         boundBusyWait();
+        noteFastSetupDone();
         startReceive(); // start receiving
     }
 
@@ -302,8 +303,7 @@ template <typename T> int16_t LR20x0Interface<T>::beginGfsk(float freq, float tc
     if (res == RADIOLIB_ERR_NONE && sx128x) {
         // RadioLib only has the SX126x whitening. Seed 1 is the SX1280's reset value, which nothing changes there
         const uint8_t whitening[] = {RADIOLIB_LR2021_GFSK_WHITENING_TYPE_SX128X << 4, 0x01};
-        res = module.SPIwriteStream((uint16_t)RADIOLIB_LR2021_CMD_SET_GFSK_WHITENING_PARAMS, whitening, sizeof(whitening), true,
-                                    true);
+        res = lora.writeChecked(RADIOLIB_LR2021_CMD_SET_GFSK_WHITENING_PARAMS, whitening, sizeof(whitening));
     }
     lora.gfskFrame = sx128x ? lora.GFSK_FRAME_SX128X : lora.GFSK_FRAME_SX126X;
     return res;
@@ -312,18 +312,39 @@ template <typename T> int16_t LR20x0Interface<T>::beginGfsk(float freq, float tc
 #if !MESHTASTIC_EXCLUDE_FAST_MODEM
 template <typename T> bool LR20x0Interface<T>::fastModemConfigLost()
 {
-    // The sync word is write-only here, but a reset chip is in neither FLRC nor GFSK, and then refuses their commands without
-    // failing the send. Twice before it counts: one bad transfer must not reset a healthy radio
+    if (!fastSetupDone)
+        return true; // a setup that stopped part-way can have the right packet type already
+
+    // The sync word is write-only here. A reset shows in the chip's reset source, and in the packet type unless the chip
+    // comes up in the one wanted: the datasheet does not say which that is. Twice before it counts: one bad transfer must
+    // not reset a healthy radio
     const uint8_t expected =
         fastModem.modulation == MODULATION_GFSK ? RADIOLIB_LR2021_PACKET_TYPE_GFSK : RADIOLIB_LR2021_PACKET_TYPE_FLRC;
     for (int i = 0; i < 2; i++) {
         uint8_t type = RADIOLIB_LR2021_PACKET_TYPE_LORA;
-        if (readCommand(RADIOLIB_LR2021_CMD_GET_PACKET_TYPE, &type, 1) && type == expected)
+        const bool typeKept = readCommand(RADIOLIB_LR2021_CMD_GET_PACKET_TYPE, &type, 1) && type == expected;
+        uint8_t stat[2];
+        const uint8_t source = resetSourceWorks && readStat(stat) ? stat[1] >> 4 : 0;
+        if (typeKept && source != 1 && source != 2) // 1: power-on or brownout, 2: NRESET (table 6-38)
             return false;
     }
     return true;
 }
 #endif
+
+template <typename T> void LR20x0Interface<T>::noteFastSetupDone()
+{
+    if (!isFastModem())
+        return;
+    fastSetupDone = true;
+    // GetStatus clears the reset source that our own reset left. Should it not, don't go by it: that would reset for ever
+    uint8_t stat[2];
+    resetSourceWorks =
+        module.SPIwriteStream((uint16_t)RADIOLIB_LR2021_CMD_GET_STATUS, NULL, 0, true, false) == RADIOLIB_ERR_NONE &&
+        readStat(stat) && stat[1] >> 4 == 0;
+    if (!resetSourceWorks)
+        LOG_WARN("LR20x0 reset source not cleared");
+}
 
 template <typename T> uint32_t LR20x0Interface<T>::fastPacketTimeMsec(uint32_t pl)
 {
@@ -470,6 +491,7 @@ template <typename T> bool LR20x0Interface<T>::reconfigure()
 // band, a fresh begin() (which hardware-resets the chip), CRC, DIO RF-switch table, and RX gain.
 template <typename T> bool LR20x0Interface<T>::fullBegin(float freq)
 {
+    fastSetupDone = false;
     {
         // Match init(): external LF/HF front-end GPIOs (if board defines them).
 #ifdef LR2021_RF_SWITCH_SUBGHZ
@@ -529,7 +551,7 @@ template <typename T> bool LR20x0Interface<T>::fullBegin(float freq)
 
         lr20x0LastFreqMHz = freq;
 
-        res = lora.setCRC(2);
+        res = lora.setCRC(crcBytes());
         if (res != RADIOLIB_ERR_NONE) {
             LOG_ERROR("LR20x0 band-hop setCRC %s%d", radioLibErr, res);
             RECORD_CRITICALERROR(meshtastic_CriticalErrorCode_INVALID_RADIO_SETTING);
@@ -550,6 +572,7 @@ template <typename T> bool LR20x0Interface<T>::fullBegin(float freq)
             return false;
         }
 
+        noteFastSetupDone();
         return true;
     }
 }
@@ -763,24 +786,30 @@ template <typename T> void LR20x0Interface<T>::startReceive()
 #endif
 }
 
-template <typename T> uint8_t LR20x0Interface<T>::readChipMode()
+template <typename T> bool LR20x0Interface<T>::readStat(uint8_t (&stat)[2])
 {
     // Any NOP transfer returns stat1 and stat2 first, but SPItransferStream() drops the configured 16-bit status from the
-    // front, so read them as data with the width cleared for the transfer, as RadioLib's own status reads do. stat2 bits
-    // 2..0 are the mode. FS is the chip on its way to TX or RX, so look again for up to 1 ms.
+    // front, so read them as data with the width cleared for the transfer, as RadioLib's own status reads do.
     //
     // spiConfig belongs to the Module, so the swap below would be visible to anything else talking to this radio: every
     // caller of this is inside a RadioSequence, which is also what the readout task takes before it touches the chip, so
     // nothing else can be mid-transfer here. RadioLib's own LRxxxx::getStatus() would make the swap unnecessary, but it
     // is protected, and reads the reply at the wrong offset until jgromes/RadioLib fixes it.
+    stat[0] = stat[1] = 0;
+    const Module::BitWidth_t width = module.spiConfig.widths[RADIOLIB_MODULE_SPI_WIDTH_STATUS];
+    module.spiConfig.widths[RADIOLIB_MODULE_SPI_WIDTH_STATUS] = Module::BITS_0;
+    const int16_t res = module.SPItransferStream(NULL, 0, false, NULL, stat, sizeof(stat), true);
+    module.spiConfig.widths[RADIOLIB_MODULE_SPI_WIDTH_STATUS] = width;
+    return res == RADIOLIB_ERR_NONE;
+}
+
+template <typename T> uint8_t LR20x0Interface<T>::readChipMode()
+{
+    // stat2 bits 2..0 are the mode. FS is the chip on its way to TX or RX, so look again for up to 1 ms.
     uint8_t buff[2] = {0};
     uint8_t mode = 0xFF;
     for (int tries = 0; tries < 10; tries++) {
-        const Module::BitWidth_t width = module.spiConfig.widths[RADIOLIB_MODULE_SPI_WIDTH_STATUS];
-        module.spiConfig.widths[RADIOLIB_MODULE_SPI_WIDTH_STATUS] = Module::BITS_0;
-        const int16_t res = module.SPItransferStream(NULL, 0, false, NULL, buff, sizeof(buff), true);
-        module.spiConfig.widths[RADIOLIB_MODULE_SPI_WIDTH_STATUS] = width;
-        if (res != RADIOLIB_ERR_NONE)
+        if (!readStat(buff))
             return 0xFF;
         mode = buff[1] & 0x07;
         if (mode != LR20X0_CHIP_MODE_FS)

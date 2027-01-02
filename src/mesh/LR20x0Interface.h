@@ -33,8 +33,20 @@ template <class T> class Lr20x0Radio : public T
             (uint8_t)(len >> 8), (uint8_t)len,
             // The SX128x datasheet knows no inverted CRC. Low bit: whitening on
             (uint8_t)((sx128x ? RADIOLIB_LR2021_GFSK_OOK_CRC16 : RADIOLIB_LR2021_GFSK_OOK_CRC16_INV) << 4 | 1)};
-        return this->getMod()->SPIwriteStream((uint16_t)RADIOLIB_LR2021_CMD_SET_GFSK_PACKET_PARAMS, params, sizeof(params), true,
-                                              true);
+        return writeChecked(RADIOLIB_LR2021_CMD_SET_GFSK_PACKET_PARAMS, params, sizeof(params));
+    }
+
+    /// Send a command and read its verdict. The chip gives it on the next transfer, which here would be the one that
+    /// starts the radio
+    int16_t writeChecked(uint16_t cmd, const uint8_t *data, size_t len)
+    {
+        Module *mod = this->getMod();
+        int16_t res = mod->SPIwriteStream(cmd, data, len, true, true);
+#if !RADIOLIB_SPI_PARANOID
+        if (res == RADIOLIB_ERR_NONE && mod->spiConfig.checkStatusCb)
+            res = mod->spiConfig.checkStatusCb(mod);
+#endif
+        return res;
     }
 
   private:
@@ -65,7 +77,8 @@ template <class T> class LR20x0Interface : public RadioLibInterface
     /// Prepare hardware for sleep.  Call this _only_ for deep sleep, not needed for light sleep.
     virtual bool sleep() override;
 
-    bool isIRQPending() override { return lora.getIrqFlags() != 0; }
+    // A GFSK sync word that did not match leaves SyncFail set until the next RX start. It is no frame on its way
+    bool isIRQPending() override { return (lora.getIrqFlags() & ~RADIOLIB_LR2021_IRQ_SYNC_FAIL) != 0; }
 
 #if !MESHTASTIC_EXCLUDE_FAST_MODEM
     bool supportsModulation(RadioModulation) override { return true; }
@@ -150,6 +163,12 @@ template <class T> class LR20x0Interface : public RadioLibInterface
     int16_t beginModem(float freq, float tcxoVoltage);
     int16_t beginGfsk(float freq, float tcxoVoltage);
     uint32_t fastPacketTimeMsec(uint32_t pl);
+    uint8_t crcBytes() const { return isFastModem() && fastModem.modulation == MODULATION_FLRC ? FLRC_CRC_BYTES : 2; }
+
+    /** The fast modem is set up in full: watch the chip for a reset from here */
+    void noteFastSetupDone();
+    bool fastSetupDone = false;    // false from the start of a setup until all of it went in
+    bool resetSourceWorks = false; // the chip cleared its reset source when asked, so a new one means a new reset
 
     /** Send a command whose getter RadioLib keeps private, and read its reply; false on SPI failure */
     bool readCommand(uint16_t cmd, uint8_t *buff, size_t len);
@@ -177,6 +196,9 @@ template <class T> class LR20x0Interface : public RadioLibInterface
     volatile uint8_t rearmState = REARM_NONE;
     volatile int16_t rearmErr = 0;
 #endif
+
+    /** The chip's two status bytes, stat1 and stat2; false on SPI failure */
+    bool readStat(uint8_t (&stat)[2]);
 
     /** The chip's mode (stat2 bits 2..0, as the LR20X0_CHIP_MODE_* below), waiting out a passing FS; 0xFF on SPI failure */
     uint8_t readChipMode();

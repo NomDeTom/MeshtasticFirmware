@@ -5,6 +5,7 @@
 // next transaction, behind two status bytes.
 
 #include "RecordingHal.h"
+#include <functional>
 
 class Lr2021Model
 {
@@ -17,17 +18,23 @@ class Lr2021Model
         hal.chip = [this](const uint8_t *out, size_t len, uint8_t *in) { transfer(out, len, in); };
     }
 
-    // What a brownout leaves: no longer in FLRC or GFSK.
-    void reset()
+    // What a brownout leaves. The datasheet does not give the packet type, so a test can choose it.
+    void reset(uint8_t type = RADIOLIB_LR2021_PACKET_TYPE_LORA)
     {
-        packetType = RADIOLIB_LR2021_PACKET_TYPE_LORA;
+        packetType = type;
+        resetSource = 1;
+        irq = 0;
+        refuse = nullptr;
         reply.clear();
         refused = lastRefused = false;
     }
 
     uint8_t packetType = RADIOLIB_LR2021_PACKET_TYPE_LORA;
-    uint8_t rssiRaw = 120; // -dBm
-    bool refused = false;  // a LoRa, GFSK or FLRC command arrived in another packet type since reset()
+    uint8_t rssiRaw = 120;   // -dBm
+    uint8_t resetSource = 1; // 1: power-on or brownout; GetStatus clears it
+    uint32_t irq = 0;
+    std::function<bool(const uint8_t *out, size_t len)> refuse; // commands to refuse that the chip would take
+    bool refused = false; // a LoRa, GFSK or FLRC command arrived in another packet type since reset()
 
   private:
     void transfer(const uint8_t *out, size_t len, uint8_t *in)
@@ -36,6 +43,10 @@ class Lr2021Model
         memset(in, 0, len);
         if (len > 0)
             in[0] = lastRefused ? RADIOLIB_LRXXXX_STAT_1_CMD_FAIL : RADIOLIB_LRXXXX_STAT_1_CMD_OK;
+        if (len > 1)
+            in[1] = resetSource << 4;
+        for (size_t i = 0; reply.empty() && i < 4 && i + 2 < len; i++)
+            in[i + 2] = irq >> (24 - 8 * i);
         for (size_t i = 0; i < reply.size() && i + 2 < len; i++)
             in[i + 2] = reply[i];
         reply.clear();
@@ -56,7 +67,11 @@ class Lr2021Model
             lastRefused = packetType != RADIOLIB_LR2021_PACKET_TYPE_GFSK;
         else if (op >= RADIOLIB_LR2021_CMD_SET_FLRC_MODULATION_PARAMS && op <= RADIOLIB_LR2021_CMD_SET_FLRC_SYNCWORD)
             lastRefused = packetType != RADIOLIB_LR2021_PACKET_TYPE_FLRC;
+        else if (op == RADIOLIB_LR2021_CMD_GET_STATUS)
+            resetSource = 0;
         refused |= lastRefused;
+        if (refuse && refuse(out, len))
+            lastRefused = true;
     }
 
     std::vector<uint8_t> reply;

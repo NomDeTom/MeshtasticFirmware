@@ -268,11 +268,11 @@ static void assertLr2021FlrcFrame(const RecordingHal &hal, const Lr2021Model &ch
     const auto *sync = hal.last(op16(RADIOLIB_LR2021_CMD_SET_FLRC_SYNCWORD));
     TEST_ASSERT_NOT_NULL(sync);
     TEST_ASSERT_TRUE(*sync == std::vector<uint8_t>({0x02, 0x4C, 1, 0x2D, 0x4B, 0xD4, 0x93}));
-    // 32-bit preamble, 4-byte sync word; sent and matched as word 1, variable length, 2-byte CRC; 255 bytes, not the 127
-    // an SX128x stops at
+    // 32-bit preamble, 4-byte sync word; sent and matched as word 1, variable length, 3-byte CRC as the SX128x sends; 255 bytes,
+    // not the 127 an SX128x stops at
     const auto *packet = hal.last(op16(RADIOLIB_LR2021_CMD_SET_FLRC_PACKET_PARAMS));
     TEST_ASSERT_NOT_NULL(packet);
-    TEST_ASSERT_TRUE(*packet == std::vector<uint8_t>({0x02, 0x49, 0x1E, 0x49, 0x00, 0xFF}));
+    TEST_ASSERT_TRUE(*packet == std::vector<uint8_t>({0x02, 0x49, 0x1E, 0x4A, 0x00, 0xFF}));
 }
 
 // The modulation bytes are this chip's own codes for what test_sx128x_interface_sets_the_chip_up_for_each_fast_preset
@@ -378,7 +378,7 @@ static void test_lr20x0_flrc_sends_a_packet_longer_than_an_sx128x_can()
     TEST_ASSERT_EQUAL_INT16(RADIOLIB_ERR_NONE, iface.launchTransmit(200));
     TEST_ASSERT_EQUAL_UINT32(1, hal.count(op16(RADIOLIB_LR2021_CMD_SET_TX)));
     const auto *packet = hal.last(op16(RADIOLIB_LR2021_CMD_SET_FLRC_PACKET_PARAMS));
-    TEST_ASSERT_TRUE(*packet == std::vector<uint8_t>({0x02, 0x49, 0x1E, 0x49, 0x00, 200}));
+    TEST_ASSERT_TRUE(*packet == std::vector<uint8_t>({0x02, 0x49, 0x1E, 0x4A, 0x00, 200}));
     iface.startReceive();
     assertLr2021FlrcFrame(hal, chip);
     config.lora = saved;
@@ -526,6 +526,86 @@ static void test_lr20x0_goes_between_gfsk_flrc_and_lora()
     initRegion();
 }
 
+// Should a reset chip come up in the packet type the preset wants, its reset source is all that gives it away.
+static void test_lr20x0_finds_a_reset_that_lands_in_gfsk()
+{
+    const meshtastic_Config_LoRaConfig saved = config.lora;
+    RecordingHal &hal = freshHal();
+    static Lr2021Model chip;
+    auto &iface = lr2021FlrcInterface(hal, chip);
+    lr2021UsePreset(iface, meshtastic_Config_LoRaConfig_RegionCode_EU_868, meshtastic_Config_LoRaConfig_ModemPreset_GFSK_FAST);
+    TEST_ASSERT_FALSE(iface.fastModemConfigLost());
+    chip.reset(RADIOLIB_LR2021_PACKET_TYPE_GFSK);
+    TEST_ASSERT_TRUE(iface.fastModemConfigLost());
+    config.lora = saved;
+    initRegion();
+}
+
+// A setup that stops part-way is in the right packet type with settings missing: nothing is sent until it is done again.
+static void test_lr20x0_finishes_a_gfsk_setup_that_failed()
+{
+    const meshtastic_Config_LoRaConfig saved = config.lora;
+    RecordingHal &hal = freshHal();
+    static Lr2021Model chip;
+    auto &iface = lr2021FlrcInterface(hal, chip);
+    const auto EU = meshtastic_Config_LoRaConfig_RegionCode_EU_868;
+    lr2021UsePreset(iface, EU, meshtastic_Config_LoRaConfig_ModemPreset_LONG_FAST);
+
+    chip.refuse = [](const uint8_t *out, size_t len) {
+        return len > 2 && ((out[0] << 8) | out[1]) == RADIOLIB_LR2021_CMD_SET_GFSK_WHITENING_PARAMS;
+    };
+    config.lora.modem_preset = meshtastic_Config_LoRaConfig_ModemPreset_GFSK_FAST;
+    TEST_ASSERT_FALSE(iface.reconfigure());
+    chip.refuse = nullptr;
+    TEST_ASSERT_EQUAL_UINT8(RADIOLIB_LR2021_PACKET_TYPE_GFSK, chip.packetType);
+    TEST_ASSERT_TRUE(iface.fastModemConfigLost());
+
+    Time::setTestMillis(Time::getMillis() + 120 * 1000); // clear of the recoveries the other tests here have used
+    const bool held = iface.isChannelActive();
+    Time::useRealClock();
+    TEST_ASSERT_TRUE_MESSAGE(held, "a half set up chip was reported ready to send");
+    assertLr2021GfskFrame(hal, chip, false);
+    TEST_ASSERT_FALSE(iface.fastModemConfigLost());
+    config.lora = saved;
+    initRegion();
+}
+
+// The chip reports a refusal on the next transfer, which must not be the one that puts it on the air.
+static void test_lr20x0_does_not_send_when_the_gfsk_frame_is_refused()
+{
+    const meshtastic_Config_LoRaConfig saved = config.lora;
+    RecordingHal &hal = freshHal();
+    static Lr2021Model chip;
+    auto &iface = lr2021FlrcInterface(hal, chip);
+    lr2021UsePreset(iface, meshtastic_Config_LoRaConfig_RegionCode_EU_868, meshtastic_Config_LoRaConfig_ModemPreset_GFSK_FAST);
+    hal.transactions.clear();
+    unsigned refusals = 0;
+    chip.refuse = [&refusals](const uint8_t *out, size_t len) { // ours only: RadioLib's own asks for 32 bits to detect
+        const bool ours = len > 4 && ((out[0] << 8) | out[1]) == RADIOLIB_LR2021_CMD_SET_GFSK_PACKET_PARAMS && out[4] == 16;
+        refusals += ours;
+        return ours;
+    };
+    const int16_t res = iface.launchTransmit(50);
+    chip.refuse = nullptr;
+    TEST_ASSERT_EQUAL_UINT32(1, refusals);
+    TEST_ASSERT_NOT_EQUAL_INT16(RADIOLIB_ERR_NONE, res);
+    TEST_ASSERT_EQUAL_UINT32(0, hal.count(op16(RADIOLIB_LR2021_CMD_SET_TX)));
+    config.lora = saved;
+    initRegion();
+}
+
+// SyncFail stays set until RX starts again. Counted as a frame on its way, it would stop the noise floor readings.
+static void test_lr20x0_a_failed_sync_word_is_not_a_pending_frame()
+{
+    RecordingHal &hal = freshHal();
+    static Lr2021Model chip;
+    auto &iface = lr2021FlrcInterface(hal, chip);
+    chip.irq = RADIOLIB_LR2021_IRQ_SYNC_FAIL;
+    TEST_ASSERT_FALSE(iface.isIRQPending());
+    chip.irq |= RADIOLIB_LR2021_IRQ_RX_DONE;
+    TEST_ASSERT_TRUE(iface.isIRQPending());
+}
+
 // GFSK in both bands; FLRC only at 2.4 GHz, as the presets are not defined below it.
 static void test_lr20x0_runs_gfsk_in_both_bands_and_flrc_in_one()
 {
@@ -558,5 +638,9 @@ static void runLr20x0InterfaceTests()
     RUN_TEST(test_lr20x0_sets_the_chip_up_for_each_gfsk_preset);
     RUN_TEST(test_lr20x0_gfsk_keeps_its_frame_through_a_send);
     RUN_TEST(test_lr20x0_goes_between_gfsk_flrc_and_lora);
+    RUN_TEST(test_lr20x0_finds_a_reset_that_lands_in_gfsk);
+    RUN_TEST(test_lr20x0_finishes_a_gfsk_setup_that_failed);
+    RUN_TEST(test_lr20x0_does_not_send_when_the_gfsk_frame_is_refused);
+    RUN_TEST(test_lr20x0_a_failed_sync_word_is_not_a_pending_frame);
     RUN_TEST(test_lr20x0_runs_gfsk_in_both_bands_and_flrc_in_one);
 }
