@@ -510,7 +510,10 @@ static void test_lr20x0_goes_between_gfsk_flrc_and_lora()
 
     chip.reset();
     TEST_ASSERT_TRUE(iface.fastModemConfigLost());
-    TEST_ASSERT_TRUE_MESSAGE(iface.isChannelActive(), "a chip on its defaults was reported ready to send");
+    Time::setTestMillis(Time::getMillis() + 31 * 1000); // recovery runs once per 30 s, and the FLRC test has just used it
+    const bool held = iface.isChannelActive();
+    Time::useRealClock();
+    TEST_ASSERT_TRUE_MESSAGE(held, "a chip on its defaults was reported ready to send");
     assertLr2021GfskFrame(hal, chip, true);
 
     hal.transactions.clear();
