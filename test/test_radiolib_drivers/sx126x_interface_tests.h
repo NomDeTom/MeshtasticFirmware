@@ -6,6 +6,9 @@
 // it. That is only right while the chip keeps its buffer: when the scan's standby fails, the chip has lost its state,
 // isChannelActive() reports the channel free, and the launch that follows must write the payload again. Otherwise
 // it keys up on whatever the buffer holds.
+//
+// The same goes for a frame that lands on the staged payload after the last look for one. The scan's own standby either
+// reads it out, if its interrupt is pending by then, or leaves it unread: the payload must be written again in both cases.
 
 #include "RecordingHal.h"
 #include "TestUtil.h"
@@ -46,6 +49,20 @@ class TestSx1262Interface : public SX1262Interface
     }
 
     bool recover() { return maybeRecoverChipStateLoss(); }
+
+    using SX1262Interface::startReceive;
+    // SX126xInterface's overrides are private; these still dispatch to them
+    using RadioLibInterface::rxFrameOverlapsTxStage;
+    using RadioLibInterface::stageTxEarly;
+
+    // Runs from the scan's standby, which handles a pending interrupt before it stops RX
+    void atNextStandby(std::function<void()> f)
+    {
+        pendingIrq = std::move(f);
+        notify(ISR_RX, true);
+    }
+    bool standbyRan() const { return !pendingIrq; }
+
     void forgetRecoveryAttempts()
     {
         lastChipRecoveryMs = 0;
@@ -53,11 +70,22 @@ class TestSx1262Interface : public SX1262Interface
     }
 
   protected:
+    // The tests stand in for handleReceiveInterrupt(), which needs a router behind it
+    void onNotify(uint32_t) override
+    {
+        if (pendingIrq)
+            pendingIrq();
+        pendingIrq = nullptr;
+    }
+
     int16_t beginChip(bool) override
     {
         begins++;
         return onBegin ? onBegin() : RADIOLIB_ERR_NONE;
     }
+
+  private:
+    std::function<void()> pendingIrq;
 };
 
 static meshtastic_MeshPacket sx126xTestPacket()
@@ -199,6 +227,101 @@ static void test_sx126x_ch341_reinit_drops_a_staged_payload()
     sx126xSendAfterScan(hal, iface, p, true);
 }
 
+// Where RX puts the payload of sx126xTestPacket() on a buffer RX has not written to yet: just behind the write point
+static constexpr size_t SX126X_TEST_FRAME_LEN = sizeof(PacketHeader) + 20;
+static constexpr uint8_t SX126X_TEST_STAGE_BASE = 256 - SX126X_TEST_FRAME_LEN;
+
+// Scans while a frame arrives after the last look for one, and checks where the payload was last written and where the
+// launch sends from. The frame starts at offset 0, as the first after an RX start does. readOut: the standby handled its
+// interrupt, and so knows where it lies; otherwise only its header flag shows that it was there.
+static void sx126xScanOverFrame(RecordingHal &hal, TestSx1262Interface &iface, bool early, bool readOut, uint8_t rxLength,
+                                bool overwritten)
+{
+    meshtastic_MeshPacket p = sx126xTestPacket();
+    hal.reply({RADIOLIB_SX126X_CMD_GET_RX_BUFFER_STATUS}, 0x04, {0x04, 0x04, rxLength, 0x00});
+    iface.startReceive();
+    hal.transactions.clear();
+    if (early) {
+        iface.stageTxEarly(&p);
+        TEST_ASSERT_EQUAL_UINT32_MESSAGE(1, hal.count({RADIOLIB_SX126X_CMD_WRITE_BUFFER, SX126X_TEST_STAGE_BASE}),
+                                         "payload not staged during the backoff");
+    }
+    iface.atNextStandby([&]() {
+        if (readOut) {
+            (void)iface.rxFrameOverlapsTxStage(rxLength);
+        } else {
+            const uint8_t irq = RADIOLIB_SX126X_IRQ_HEADER_VALID | RADIOLIB_SX126X_IRQ_CAD_DONE;
+            hal.replies.insert(hal.replies.begin(), {{RADIOLIB_SX126X_CMD_GET_IRQ_STATUS}, 0, {0x04, 0x04, 0x00, irq}, 0x04});
+        }
+    });
+    TEST_ASSERT_FALSE(iface.scan(&p));
+    TEST_ASSERT_TRUE_MESSAGE(iface.standbyRan(), "the scan's standby did not handle the pending interrupt");
+    TEST_ASSERT_EQUAL_UINT32(1, hal.count({RADIOLIB_SX126X_CMD_WRITE_BUFFER, SX126X_TEST_STAGE_BASE}));
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(overwritten ? 1 : 0, hal.count({RADIOLIB_SX126X_CMD_WRITE_BUFFER, 0x00}),
+                                     overwritten ? "overwritten payload not staged again" : "intact payload staged again");
+    hal.transactions.clear();
+    TEST_ASSERT_EQUAL_INT16(RADIOLIB_ERR_NONE, iface.sendNow(&p));
+    TEST_ASSERT_EQUAL_UINT32(1, hal.count({RADIOLIB_SX126X_CMD_SET_TX}));
+    TEST_ASSERT_EQUAL_UINT32(0, hal.count({RADIOLIB_SX126X_CMD_WRITE_BUFFER}));
+    // A payload rewritten at 0 must not be launched from the old stage's base
+    TEST_ASSERT_EQUAL_UINT32(overwritten ? 0 : 1,
+                             hal.count({RADIOLIB_SX126X_CMD_SET_BUFFER_BASE_ADDRESS, SX126X_TEST_STAGE_BASE}));
+}
+
+// 240 bytes reach 20 bytes into the stage; the last frame ends one byte short of it
+static void test_sx126x_ch341_early_stage_overwritten_by_a_frame_is_written_again()
+{
+    RecordingHal &hal = freshHal();
+    sx126xScanOverFrame(hal, sx126xInterface(hal), true, true, 240, true);
+}
+
+static void test_sx126x_ch341_scan_stage_overwritten_by_a_frame_is_written_again()
+{
+    RecordingHal &hal = freshHal();
+    sx126xScanOverFrame(hal, sx126xInterface(hal), false, true, 240, true);
+}
+
+static void test_sx126x_ch341_early_stage_is_written_again_after_an_unread_frame()
+{
+    RecordingHal &hal = freshHal();
+    sx126xScanOverFrame(hal, sx126xInterface(hal), true, false, 240, true);
+}
+
+static void test_sx126x_ch341_scan_stage_is_written_again_after_an_unread_frame()
+{
+    RecordingHal &hal = freshHal();
+    sx126xScanOverFrame(hal, sx126xInterface(hal), false, false, 240, true);
+}
+
+static void test_sx126x_ch341_stage_clear_of_a_frame_is_launched()
+{
+    RecordingHal &hal = freshHal();
+    sx126xScanOverFrame(hal, sx126xInterface(hal), true, true, SX126X_TEST_STAGE_BASE, false);
+}
+
+// A busy verdict puts the send off. The early stage that an unread frame ruined must not be taken again by the next scan.
+static void test_sx126x_ch341_ruined_early_stage_is_not_taken_after_a_busy_scan()
+{
+    RecordingHal &hal = freshHal();
+    auto &iface = sx126xInterface(hal);
+    meshtastic_MeshPacket p = sx126xTestPacket();
+    iface.startReceive();
+    iface.stageTxEarly(&p);
+    iface.atNextStandby([&hal]() {
+        const uint16_t irq = RADIOLIB_SX126X_IRQ_HEADER_VALID | RADIOLIB_SX126X_IRQ_CAD_DONE | RADIOLIB_SX126X_IRQ_CAD_DETECTED;
+        hal.replies.insert(hal.replies.begin(), {{RADIOLIB_SX126X_CMD_GET_IRQ_STATUS},
+                                                 0,
+                                                 {0x04, 0x04, static_cast<uint8_t>(irq >> 8), static_cast<uint8_t>(irq & 0xFF)},
+                                                 0x04});
+    });
+    TEST_ASSERT_TRUE_MESSAGE(iface.scan(&p), "CAD detected a preamble, interface reported the channel free");
+
+    hal.replies.erase(hal.replies.begin()); // that frame is over and the channel is clear
+    hal.transactions.clear();
+    TEST_ASSERT_FALSE(iface.scan(&p));
+    sx126xSendAfterScan(hal, iface, p, false); // staged afresh by this scan, and launched from there
+}
+
 static void runSx126xInterfaceTests()
 {
     const std::string savedSpiDev = portduino_config.lora_spi_dev; // sx126xInterface() makes this a CH341 host
@@ -207,5 +330,11 @@ static void runSx126xInterfaceTests()
     RUN_TEST(test_sx126x_ch341_launch_rewrites_the_payload_when_recovery_is_throttled);
     RUN_TEST(test_sx126x_ch341_launch_rewrites_the_payload_when_the_reinit_fails);
     RUN_TEST(test_sx126x_ch341_reinit_drops_a_staged_payload);
+    RUN_TEST(test_sx126x_ch341_early_stage_overwritten_by_a_frame_is_written_again);
+    RUN_TEST(test_sx126x_ch341_scan_stage_overwritten_by_a_frame_is_written_again);
+    RUN_TEST(test_sx126x_ch341_early_stage_is_written_again_after_an_unread_frame);
+    RUN_TEST(test_sx126x_ch341_scan_stage_is_written_again_after_an_unread_frame);
+    RUN_TEST(test_sx126x_ch341_stage_clear_of_a_frame_is_launched);
+    RUN_TEST(test_sx126x_ch341_ruined_early_stage_is_not_taken_after_a_busy_scan);
     portduino_config.lora_spi_dev = savedSpiDev;
 }

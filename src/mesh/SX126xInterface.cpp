@@ -689,6 +689,15 @@ bool SX126xInterface::isChannelActive()
     int16_t result = trySetStandby();
     if (result == RADIOLIB_ERR_NONE) {
 #ifdef ARCH_PORTDUINO
+        // A frame that arrived since the last look, unread or cut off by the standby, may have reached the stage
+        if (prestagedLen && prestagedInRx &&
+            (lora.getIrqFlags() & (RADIOLIB_SX126X_IRQ_HEADER_VALID | RADIOLIB_SX126X_IRQ_HEADER_ERR |
+                                   RADIOLIB_SX126X_IRQ_RX_DONE | RADIOLIB_SX126X_IRQ_CRC_ERR))) {
+            LOG_DEBUG("TX stage may be overwritten by an unread rx frame, restage");
+            prestagedLen = 0;
+            prestagedInRx = false;
+            earlyStagedLen = 0; // the same bytes, which a busy verdict would leave for the next scan to take
+        }
         prestageTx();
 #endif
         result = scanChannelForTx(cfg);
@@ -907,6 +916,12 @@ bool SX126xInterface::rxFrameOverlapsTxStage(size_t length)
     if (earlyStagedLen && bufferRangesOverlap(offset, length, earlyStagedBase, earlyStagedLen)) {
         earlyStagedLen = 0; // this frame's bytes went over the staged payload: stage it again
         LOG_DEBUG("TX staged early: overwritten by a %u-byte rx frame at 0x%02x, restage", (unsigned)length, (unsigned)offset);
+    }
+    // Read out by the scan's own standby, after the stage became the scan's: prestageTx() writes it again
+    if (prestagedLen && prestagedInRx && bufferRangesOverlap(offset, length, prestagedBase, prestagedLen)) {
+        prestagedLen = 0;
+        prestagedInRx = false; // the rewrite goes to RadioLib's TX base
+        LOG_DEBUG("TX stage overwritten by a %u-byte rx frame at 0x%02x, restage", (unsigned)length, (unsigned)offset);
     }
     if (!clobberCheck || !bufferRangesOverlap(offset, length, rxClobberBase, rxClobberLen))
         return false;
