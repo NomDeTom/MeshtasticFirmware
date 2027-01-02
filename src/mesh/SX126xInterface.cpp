@@ -166,6 +166,7 @@ bool SX126xInterface::reinitChip()
 #ifdef ARCH_PORTDUINO
     txStagedByRadioLib = false; // begin() reset the chip, and the register fixes with it
     earlyStagedLen = 0;         // and the buffer with them
+    prestagedLen = 0;
 #endif
     // \todo Display actual typename of the adapter, not just `SX126x`
     LOG_INFO("SX126x init result %d", res);
@@ -713,6 +714,9 @@ bool SX126xInterface::isChannelActive()
     }
 #ifdef ARCH_PORTDUINO
     portduino_status.LoRa_in_error = true;
+    // The chip's buffer and registers are suspect even if the recovery below is throttled or fails: stage the TX in full
+    prestagedLen = 0;
+    txStagedByRadioLib = false;
 #endif
     // standby failed or the LoRa modem type is gone - the chip lost its runtime state
     maybeRecoverChipStateLoss();

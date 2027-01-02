@@ -39,6 +39,7 @@
 #include "lr11x0_tests.h"
 #include "lr2021_tests.h"
 #include "lr20x0_interface_tests.h"
+#include "sx126x_interface_tests.h"
 #include "sx126x_tests.h"
 #include "sx127x_tests.h"
 #include "sx128x_tests.h"
@@ -51,6 +52,7 @@ void setup()
     initializeTestEnvironment();
     UNITY_BEGIN();
     runSx126xTests();
+    runSx126xInterfaceTests();
     runSx127xTests();
     runSx128xTests();
     runLr11x0Tests();
