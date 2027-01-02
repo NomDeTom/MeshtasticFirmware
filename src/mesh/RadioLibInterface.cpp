@@ -1307,7 +1307,7 @@ void RadioLibInterface::checkStaleRxFlags()
     // HEADER_ERR counts on its own: on SX1280 it leaves RX wedged with no RX_DONE or TIMEOUT to follow.
     const bool errSeen = irq & iface->getIrqMapped(1UL << RADIOLIB_IRQ_HEADER_ERR);
     const bool headerSeen = validSeen || errSeen;
-    const bool preambleSeen = irq & iface->getIrqMapped(1UL << RADIOLIB_IRQ_PREAMBLE_DETECTED);
+    const bool preambleSeen = !isFastModem() && (irq & iface->getIrqMapped(1UL << RADIOLIB_IRQ_PREAMBLE_DETECTED));
     if (!headerSeen && !preambleSeen) {
         rxFlagsSeenMs = 0;
         rxFlagsSeenHeader = false;

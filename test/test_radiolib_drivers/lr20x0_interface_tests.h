@@ -626,6 +626,25 @@ static void test_lr20x0_a_failed_sync_word_is_not_a_pending_frame()
     TEST_ASSERT_TRUE(iface.isIRQPending());
 }
 
+// Noise sets off a 16-bit preamble detector, so outside LoRa the flag says nothing about a frame.
+static void test_lr20x0_a_preamble_is_a_pending_frame_in_lora_only()
+{
+    const meshtastic_Config_LoRaConfig saved = config.lora;
+    RecordingHal &hal = freshHal();
+    static Lr2021Model chip;
+    auto &iface = lr2021FlrcInterface(hal, chip);
+    const auto LORA_24 = meshtastic_Config_LoRaConfig_RegionCode_LORA_24;
+    for (auto preset : {meshtastic_Config_LoRaConfig_ModemPreset_LONG_FAST, meshtastic_Config_LoRaConfig_ModemPreset_FLRC_FAST,
+                        meshtastic_Config_LoRaConfig_ModemPreset_GFSK_FAST}) {
+        lr2021UsePreset(iface, LORA_24, preset);
+        chip.irq = RADIOLIB_LR2021_IRQ_PREAMBLE_DETECTED;
+        TEST_ASSERT_EQUAL(preset == meshtastic_Config_LoRaConfig_ModemPreset_LONG_FAST, iface.isIRQPending());
+        chip.irq = 0;
+    }
+    config.lora = saved;
+    initRegion();
+}
+
 // GFSK in both bands; FLRC only at 2.4 GHz, as the presets are not defined below it.
 static void test_lr20x0_runs_gfsk_in_both_bands_and_flrc_in_one()
 {
@@ -663,5 +682,6 @@ static void runLr20x0InterfaceTests()
     RUN_TEST(test_lr20x0_finishes_a_gfsk_setup_that_failed);
     RUN_TEST(test_lr20x0_does_not_send_when_the_gfsk_frame_is_refused);
     RUN_TEST(test_lr20x0_a_failed_sync_word_is_not_a_pending_frame);
+    RUN_TEST(test_lr20x0_a_preamble_is_a_pending_frame_in_lora_only);
     RUN_TEST(test_lr20x0_runs_gfsk_in_both_bands_and_flrc_in_one);
 }

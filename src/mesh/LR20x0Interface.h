@@ -78,7 +78,12 @@ template <class T> class LR20x0Interface : public RadioLibInterface
     virtual bool sleep() override;
 
     // A GFSK sync word that did not match leaves SyncFail set until the next RX start. It is no frame on its way
-    bool isIRQPending() override { return (lora.getIrqFlags() & ~RADIOLIB_LR2021_IRQ_SYNC_FAIL) != 0; }
+    bool isIRQPending() override
+    {
+        // Noise alone sets off the preamble flag in FLRC and GFSK, and this chip reports flags that are not enabled
+        const uint32_t ignored = RADIOLIB_LR2021_IRQ_SYNC_FAIL | (isFastModem() ? RADIOLIB_LR2021_IRQ_PREAMBLE_DETECTED : 0UL);
+        return (lora.getIrqFlags() & ~ignored) != 0;
+    }
 
 #if !MESHTASTIC_EXCLUDE_FAST_MODEM
     bool supportsModulation(RadioModulation) override { return true; }
