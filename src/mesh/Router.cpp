@@ -219,15 +219,10 @@ bool willUsePki(const meshtastic_MeshPacket *p)
 #endif
 }
 
-enum class RoutingAuthArrival : uint8_t { Synthetic, Path, UnknownPhysical, MqttPath };
-
+#if MESHTASTIC_EXCLUDE_RADIO_PATHS
 struct RoutingAuthIdentity {
-    RoutingAuthArrival kind = RoutingAuthArrival::Synthetic;
-    PathRef path;
-    uint8_t channel = RADIO_PATH_CHANNEL_INVALID;
 };
 
-#if MESHTASTIC_EXCLUDE_RADIO_PATHS
 static RoutingAuthIdentity routingAuthIdentityFor(const meshtastic_MeshPacket *, const RxContext *)
 {
     return RoutingAuthIdentity{};
@@ -238,6 +233,14 @@ static bool sameRoutingAuthIdentity(const RoutingAuthIdentity &, const RoutingAu
     return true; // every packet arrives the same way
 }
 #else
+enum class RoutingAuthArrival : uint8_t { Synthetic, Path, UnknownPhysical, MqttPath };
+
+struct RoutingAuthIdentity {
+    RoutingAuthArrival kind = RoutingAuthArrival::Synthetic;
+    PathRef path;
+    uint8_t channel = RADIO_PATH_CHANNEL_INVALID;
+};
+
 static RoutingAuthIdentity routingAuthIdentityFor(const meshtastic_MeshPacket *packet, const RxContext *rx)
 {
     RoutingAuthIdentity id;

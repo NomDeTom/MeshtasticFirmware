@@ -49,7 +49,7 @@ ListenSetIssue validateListenSet(const RadioPath *paths, uint8_t count, ListenSe
         return ListenSetIssue::BandwidthInvalid;
 
     uint8_t minSf = first.spreadFactor;
-    uint8_t maxSf = first.spreadFactor;
+    uint8_t maxSf = minSf;
     uint64_t factorSum = 0;
     for (uint8_t i = 0; i < count; i++) {
         const RadioPath &p = paths[i];

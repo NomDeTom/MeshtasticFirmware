@@ -233,7 +233,7 @@ bool resolveRadioPath(const meshtastic_Config_LoRaConfig &candidate, const char 
         cr = lora.coding_rate;
     }
 
-    if (sf < LORA_SF_MIN || sf > LORA_SF_MAX || cr < LORA_CR_MIN || cr > LORA_CR_MAX || bwKHz <= 0.0f || !(bwKHz > 0.0f)) {
+    if (sf < LORA_SF_MIN || sf > LORA_SF_MAX || cr < LORA_CR_MIN || cr > LORA_CR_MAX || !(bwKHz > 0.0f)) {
         RadioPathIssueRecord rec;
         rec.code = RadioPathIssue::InvalidModulation;
         rec.region = region->code;

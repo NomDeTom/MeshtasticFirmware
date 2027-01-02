@@ -315,7 +315,7 @@ static void applyLoraRegion(meshtastic_Config_LoRaConfig_RegionCode region, bool
         changes |= SEGMENT_DEVICESTATE | SEGMENT_NODEDATABASE;
     }
 #endif
-    if (newRegion && getEffectiveDutyCycle(newRegion) < 100) {
+    if (getEffectiveDutyCycle(newRegion) < 100) {
         config.lora.ignore_mqtt = true;
     }
 #if !MESHTASTIC_EXCLUDE_MQTT

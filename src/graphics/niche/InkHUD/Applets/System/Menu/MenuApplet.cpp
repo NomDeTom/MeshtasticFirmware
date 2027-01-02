@@ -359,7 +359,7 @@ static void applyLoRaRegion(meshtastic_Config_LoRaConfig_RegionCode region)
     config.lora.tx_enabled = true;
 
     const RegionInfo *newRegion = getRegion(region);
-    if (newRegion && getEffectiveDutyCycle(newRegion) < 100) {
+    if (getEffectiveDutyCycle(newRegion) < 100) {
         config.lora.ignore_mqtt = true;
     }
 

@@ -1012,7 +1012,7 @@ bool RadioPathService::selectTx(meshtastic_MeshPacket &p, const TxIntent &intent
         NodeRfEvidence evidence; // a copy: reception can move or drop the stored one while we choose
         const NodeRfEvidence *ev =
             (nodeDB && p.to != 0 && p.to != nodeDB->getNodeNum() && nodeDB->getRfEvidence(p.to, evidence)) ? &evidence : nullptr;
-        const uint8_t pathCount = publishedPathCount();
+        const uint8_t published = publishedPathCount();
         uint8_t chosenId = RADIO_PATH_INVALID_ID;
         const bool explicitSideOnly = intent.explicitChannel && !pkiPacket && !channels.channelOnPath(requested, lead);
         if (ev) {
@@ -1031,10 +1031,10 @@ bool RadioPathService::selectTx(meshtastic_MeshPacket &p, const TxIntent &intent
                     return false;
                 return true;
             };
-            if (ev->lastPath < pathCount && compatible(ev->lastPath))
+            if (ev->lastPath < published && compatible(ev->lastPath))
                 chosenId = ev->lastPath;
             if (chosenId == RADIO_PATH_INVALID_ID) {
-                for (uint8_t id = 1; id < pathCount; id++) {
+                for (uint8_t id = 1; id < published; id++) {
                     if (id != ev->lastPath && compatible(id)) {
                         chosenId = id;
                         break;

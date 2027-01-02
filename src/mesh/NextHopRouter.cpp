@@ -171,8 +171,8 @@ bool NextHopRouter::shouldFilterReceived(const meshtastic_MeshPacket *p, const R
             // A duplicate heard on another RF path (or an unknown physical capture) must not cancel the attempt.
             if (!isFromUs(p) && !radioPathService.hasUnknownRxCapture(p)) {
                 const PathRef heard = radioPathOfPacket(p);
-                PendingPacket *pending = findPendingPacket(p->from, p->id);
-                const PathRef attempt = pending ? radioPathOfPacket(pending->packet) : PathRef{};
+                const PendingPacket *sent = findPendingPacket(p->from, p->id);
+                const PathRef attempt = sent ? radioPathOfPacket(sent->packet) : PathRef{};
                 if (!heard.valid() || !attempt.valid() || heard == attempt)
                     stopRetransmission(p->from, p->id);
             }
@@ -196,9 +196,9 @@ bool NextHopRouter::shouldFilterReceived(const meshtastic_MeshPacket *p, const R
                     if (reprocessPacket(p, rx) && !isBlockedEventCoordinatePacket(p) && !perhapsRebroadcast(p) && isToUs(p) &&
                         p->want_ack) {
                         // A duplicate gets the answer the original got: the NAK if we refused it, else the ACK
-                        const RxContext rx = radioPathService.rxContextFor(p);
+                        const RxContext dupeRx = radioPathService.rxContextFor(p);
                         sendAckNak(refusalFor(getFrom(p), p->id), getFrom(p), p->id, p->channel, 0, false, nullptr,
-                                   rxContextIsValid(rx) ? &rx : nullptr);
+                                   rxContextIsValid(dupeRx) ? &dupeRx : nullptr);
                     }
                 }
             } else if (!weWereNextHop) {
