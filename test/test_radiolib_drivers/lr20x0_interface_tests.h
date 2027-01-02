@@ -367,6 +367,26 @@ static void test_lr20x0_flrc_send_check_finds_a_reset_chip()
     initRegion();
 }
 
+// Carrier sense listens in RX, but a send has to be set up from standby.
+static void test_lr20x0_sends_from_standby()
+{
+    const meshtastic_Config_LoRaConfig saved = config.lora;
+    for (auto preset : {meshtastic_Config_LoRaConfig_ModemPreset_FLRC_FAST, meshtastic_Config_LoRaConfig_ModemPreset_GFSK_FAST}) {
+        RecordingHal &hal = freshHal();
+        static Lr2021Model chip;
+        auto &iface = lr2021FlrcInterface(hal, chip);
+        lr2021UsePreset(iface, meshtastic_Config_LoRaConfig_RegionCode_LORA_24, preset);
+        TEST_ASSERT_TRUE(chip.receiving);
+        chip.commandsInRx = 0;
+        TEST_ASSERT_FALSE(iface.isChannelActive());
+        TEST_ASSERT_EQUAL_INT16(RADIOLIB_ERR_NONE, iface.launchTransmit(20));
+        TEST_ASSERT_EQUAL_INT(0, chip.commandsInRx);
+        iface.startReceive();
+    }
+    config.lora = saved;
+    initRegion();
+}
+
 // A packet over 127 bytes goes out whole, and the receiver is opened to full length again after it.
 static void test_lr20x0_flrc_sends_a_packet_longer_than_an_sx128x_can()
 {
@@ -636,6 +656,7 @@ static void runLr20x0InterfaceTests()
     RUN_TEST(test_lr20x0_flrc_send_check_finds_a_reset_chip);
     RUN_TEST(test_lr20x0_flrc_sends_a_packet_longer_than_an_sx128x_can);
     RUN_TEST(test_lr20x0_sets_the_chip_up_for_each_gfsk_preset);
+    RUN_TEST(test_lr20x0_sends_from_standby);
     RUN_TEST(test_lr20x0_gfsk_keeps_its_frame_through_a_send);
     RUN_TEST(test_lr20x0_goes_between_gfsk_flrc_and_lora);
     RUN_TEST(test_lr20x0_finds_a_reset_that_lands_in_gfsk);

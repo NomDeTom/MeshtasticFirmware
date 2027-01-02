@@ -896,8 +896,12 @@ template <typename T> bool LR20x0Interface<T>::adoptReceiveArmedFromIsr()
 /** Is the channel currently active? */
 template <typename T> bool LR20x0Interface<T>::isChannelActive()
 {
-    if (isFastModem())
-        return isFastChannelActive();
+    if (isFastModem()) {
+        if (isFastChannelActive())
+            return true;
+        (void)trySetStandby(); // the send is set up from standby, as after a LoRa scan: listening left the chip in RX
+        return false;
+    }
 
     // check if we can detect a LoRa preamble on the current channel.
     // symNum is SetLoraCadParams nb_symbols - a plain count - so take it straight from

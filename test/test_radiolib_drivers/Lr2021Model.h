@@ -25,6 +25,8 @@ class Lr2021Model
         resetSource = 1;
         irq = 0;
         refuse = nullptr;
+        receiving = false;
+        commandsInRx = 0;
         reply.clear();
         refused = lastRefused = false;
     }
@@ -33,6 +35,8 @@ class Lr2021Model
     uint8_t rssiRaw = 120;   // -dBm
     uint8_t resetSource = 1; // 1: power-on or brownout; GetStatus clears it
     uint32_t irq = 0;
+    bool receiving = false;
+    int commandsInRx = 0; // SetTx and modem settings sent while receiving, where the datasheet wants standby first
     std::function<bool(const uint8_t *out, size_t len)> refuse; // commands to refuse that the chip would take
     bool refused = false; // a LoRa, GFSK or FLRC command arrived in another packet type since reset()
 
@@ -53,6 +57,13 @@ class Lr2021Model
         lastRefused = false;
 
         const uint16_t op = len >= 2 ? (out[0] << 8) | out[1] : RADIOLIB_LR2021_CMD_NOP;
+        if (receiving && (op == RADIOLIB_LR2021_CMD_SET_TX || op == RADIOLIB_LR2021_CMD_SET_PACKET_TYPE ||
+                          op == RADIOLIB_LR2021_CMD_SET_GFSK_PACKET_PARAMS || op == RADIOLIB_LR2021_CMD_SET_FLRC_PACKET_PARAMS))
+            commandsInRx++;
+        if (op == RADIOLIB_LR2021_CMD_SET_RX)
+            receiving = true;
+        else if (op == RADIOLIB_LR2021_CMD_SET_STANDBY || op == RADIOLIB_LR2021_CMD_SET_TX)
+            receiving = false;
         if (op == RADIOLIB_LR2021_CMD_SET_PACKET_TYPE && len > 2)
             packetType = out[2];
         else if (op == RADIOLIB_LR2021_CMD_GET_PACKET_TYPE)
