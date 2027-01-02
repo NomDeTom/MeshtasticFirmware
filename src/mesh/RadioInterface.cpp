@@ -1511,7 +1511,8 @@ bool RadioInterface::canRunPreset(meshtastic_Config_LoRaConfig_RegionCode region
         return true;
     const RegionInfo *r = getRegion(region != meshtastic_Config_LoRaConfig_RegionCode_UNSET ? region : config.lora.region);
     FastModemParams params;
-    return fastModemParams(preset, r->wideLora, params) && supportsModulation(params.modulation);
+    return (r->wideLora ? wideLora() : supportsSubGhz()) && fastModemParams(preset, r->wideLora, params) &&
+           supportsModulation(params.modulation);
 }
 #endif
 
